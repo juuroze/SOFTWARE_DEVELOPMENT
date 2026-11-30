@@ -1718,12 +1718,12 @@ async function updateDashboardStats() {
         let eventsQuery = supabaseClient
             .from('calendar_events')
             .select('*, profiles(full_name)')
-            .gte('start_date', todayStr)
+            .gte('start_date', startOfLocalDayISO())
             .lte('start_date', nextWeekStr);
         let conflictsQuery = supabaseClient
             .from('calendar_events')
             .select('*, profiles(full_name)')
-            .gte('start_date', todayStr);
+            .gte('start_date', startOfLocalDayISO());
 
         if (globalUserRole === 'lawyer' && currentUser) {
             casesQuery = filterMyCases(casesQuery);
@@ -1788,7 +1788,7 @@ async function renderDashboardContent() {
             .from('calendar_events')
             .select('*, profiles(full_name), cases(case_number, case_type, clients(client_name))')
             .eq('is_general', false)
-            .gte('start_date', todayStr)
+            .gte('start_date', startOfLocalDayISO())
             .order('start_date', { ascending: true })
             .limit(50);
 
@@ -1805,13 +1805,19 @@ async function renderDashboardContent() {
         if (visibleDeadlines.length > 0) {
             if (timeframeLabel) {
                 const nearestDate = new Date(visibleDeadlines[0].start_date);
-                const todayDate = new Date(todayStr);
-                const diffTime = nearestDate - todayDate;
-                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+                const until = describeTimeUntil(nearestDate, visibleDeadlines[0].end_date);
+                const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+                const diffDays = Math.round((startOfDay(nearestDate) - startOfDay(new Date())) / 86400000);
 
-                if (diffDays === 0) {
+                if (until.finished) {
                     timeframeLabel.innerText = 'Today';
+                    timeframeLabel.style.color = 'var(--text-muted)';
+                } else if (until.ms <= 0) {
+                    timeframeLabel.innerText = 'Happening now';
                     timeframeLabel.style.color = '#d64545';
+                } else if (until.ms < 86400000) {
+                    timeframeLabel.innerText = 'In ' + until.short;
+                    timeframeLabel.style.color = until.ms < 6 * 3600000 ? '#d64545' : '#d69b2d';
                 } else if (diffDays === 1) {
                     timeframeLabel.innerText = 'Tomorrow';
                     timeframeLabel.style.color = '#d69b2d';
@@ -2173,7 +2179,7 @@ window.openStatDetails = async function (type) {
                 .from('calendar_events')
                 .select('*, cases(case_number, clients(client_name))')
                 .eq('is_general', false)
-                .gte('start_date', todayStr)
+                .gte('start_date', startOfLocalDayISO())
                 .order('start_date', { ascending: true })
                 .limit(20);
             if (globalUserRole === 'lawyer') {
@@ -2186,15 +2192,14 @@ window.openStatDetails = async function (type) {
                 deadlines && deadlines.length > 0
                     ? deadlines
                           .map((dl) => {
-                              const dlDate = new Date(dl.start_date);
-                              const daysUntil = Math.ceil((dlDate - new Date(todayStr)) / (1000 * 60 * 60 * 24));
-                              const badgeColor = daysUntil <= 3 ? 'bg-red' : 'bg-gray';
+                              const until = describeTimeUntil(dl.start_date, dl.end_date);
+                              const badgeColor = until.urgent ? 'bg-red' : 'bg-gray';
                               const clientName = dl.cases?.clients?.client_name || 'No Client';
                               return `
                             <div class="upcoming-dl-item" style="cursor:pointer;" onclick="openEventDetails('${dl.id}')" title="Click to view full event details">
                                 <div style="display:flex; justify-content:space-between;">
                                     <h4>${escapeHtml(dl.title)}</h4>
-                                    <span class="badge-pill ${badgeColor}" title="Due in ${daysUntil} ${daysUntil === 1 ? 'day' : 'days'}">${daysUntil <= 3 ? '<i class="fa-solid fa-triangle-exclamation"></i>' : ''}${daysUntil}d</span>
+                                    <span class="badge-pill ${badgeColor}" title="${until.long}">${until.urgent ? '<i class="fa-solid fa-triangle-exclamation"></i>' : ''}${until.short}</span>
                                 </div>
                                 <p>${escapeHtml(dl.location || 'Meeting')} • Client: ${escapeHtml(clientName)}</p>
                                 <small><i class="fa-regular fa-calendar"></i> ${formatDate(dl.start_date)} at ${formatEventTime(dl.start_date)}</small>
@@ -2362,6 +2367,7 @@ function getEventStatusInfo(startDateISO, endDateISO) {
 }
 
 window.__eventResponses = window.__eventResponses || {};
+window.__eventConflicts = window.__eventConflicts || {};
 window.__rsvpLawyers = window.__rsvpLawyers || [];
 
 async function loadEventResponses(events) {
@@ -2382,8 +2388,47 @@ async function loadEventResponses(events) {
         if (globalRoleName !== 'lawyer') {
             window.__rsvpLawyers = await getActiveLawyersData();
         }
+        await loadEventConflicts(events);
     } catch (err) {
         console.warn('Could not load event responses:', err.message || err);
+    }
+}
+
+async function loadEventConflicts(events) {
+    const general = (events || []).filter((e) => e.is_general);
+    general.forEach((g) => {
+        window.__eventConflicts[g.id] = {};
+    });
+    if (general.length === 0) return;
+    try {
+        const windows = general.map((g) => ({
+            id: g.id,
+            start: new Date(g.start_date).getTime(),
+            end: getEventEndTime(g.start_date, g.end_date).getTime()
+        }));
+        const minStart = Math.min.apply(null, windows.map((w) => w.start));
+        const maxEnd = Math.max.apply(null, windows.map((w) => w.end));
+        let query = supabaseClient
+            .from('calendar_events')
+            .select('id, title, start_date, end_date, assigned_to')
+            .eq('is_general', false)
+            .not('assigned_to', 'is', null)
+            .gte('start_date', new Date(minStart - 24 * 60 * 60 * 1000).toISOString())
+            .lte('start_date', new Date(maxEnd).toISOString());
+        if (globalRoleName === 'lawyer') query = query.eq('assigned_to', currentUser.id);
+        const { data, error } = await query;
+        if (error) throw error;
+        (data || []).forEach((p) => {
+            const ps = new Date(p.start_date).getTime();
+            const pe = getEventEndTime(p.start_date, p.end_date).getTime();
+            windows.forEach((w) => {
+                if (ps < w.end && pe > w.start && !window.__eventConflicts[w.id][p.assigned_to]) {
+                    window.__eventConflicts[w.id][p.assigned_to] = { title: p.title || 'another event' };
+                }
+            });
+        });
+    } catch (err) {
+        console.warn('Could not check schedule conflicts:', err.message || err);
     }
 }
 
@@ -2397,11 +2442,11 @@ function rsvpInitials(name) {
     return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
 }
 
-function rsvpStatusPill(status) {
+function rsvpStatusPill(status, auto) {
     if (status === 'attending')
         return '<span class="rsvp-pill green"><i class="fa-solid fa-circle-check"></i> Attending</span>';
     if (status === 'not_attending')
-        return '<span class="rsvp-pill red"><i class="fa-solid fa-circle-xmark"></i> Not attending</span>';
+        return `<span class="rsvp-pill red"><i class="fa-solid fa-circle-xmark"></i> Not attending${auto ? ' (schedule conflict)' : ''}</span>`;
     return '<span class="rsvp-pill amber"><i class="fa-regular fa-clock"></i> No response</span>';
 }
 
@@ -2412,20 +2457,24 @@ function buildRsvpHtml(ev, statusInfo) {
 
     if (globalRoleName === 'lawyer') {
         const mine = rows.find((r) => r.lawyer_id === currentUser.id);
-        const current = mine ? mine.response : '';
-        if (isDone && !mine) return '';
+        const clash = (window.__eventConflicts[ev.id] || {})[currentUser.id] || null;
+        const locked = !!clash;
+        const current = locked ? 'not_attending' : mine ? mine.response : '';
+        if (isDone && !mine && !locked) return '';
 
         const respondedAt =
             mine && mine.responded_at ? `${formatDate(mine.responded_at)}, ${formatEventTime(mine.responded_at)}` : '';
         const hint = isDone
             ? 'This event has ended.'
-            : current
-              ? `Answered ${respondedAt}. Tap the other option to change it.`
-              : 'Let the firm know if you can make it.';
+            : locked
+              ? `You can't attend because you already have "${escapeHtml(clash.title)}" at the same time. This stays locked unless that event is moved or removed.`
+              : current
+                ? `Answered ${respondedAt}. Tap the other option to change it.`
+                : 'Let the firm know if you can make it.';
 
         const btn = (value, label, icon, cls) => {
             const active = current === value;
-            return `<button type="button" class="rsvp-btn ${cls}${active ? ' is-active' : ''}" data-rsvp-event="${ev.id}" data-rsvp-value="${value}" aria-pressed="${active}"${isDone ? ' disabled' : ''}>
+            return `<button type="button" class="rsvp-btn ${cls}${active ? ' is-active' : ''}" data-rsvp-event="${ev.id}" data-rsvp-value="${value}" aria-pressed="${active}"${isDone || locked ? ' disabled' : ''}>
                 <i class="fa-solid ${active ? 'fa-check' : icon}"></i><span>${label}</span></button>`;
         };
 
@@ -2433,7 +2482,7 @@ function buildRsvpHtml(ev, statusInfo) {
             <div class="rsvp-box">
                 <div class="rsvp-head">
                     <div class="rsvp-title"><i class="fa-solid fa-calendar-check"></i> Your attendance</div>
-                    ${rsvpStatusPill(current)}
+                    ${rsvpStatusPill(current, locked)}
                 </div>
                 <div class="rsvp-actions">
                     ${btn('attending', "I'll attend", 'fa-circle-check', 'attend')}
@@ -2449,10 +2498,17 @@ function buildRsvpHtml(ev, statusInfo) {
     });
     const people = [];
     const seen = new Set();
+    const clashes = window.__eventConflicts[ev.id] || {};
     (window.__rsvpLawyers || []).forEach((l) => {
         seen.add(l.id);
         const r = byLawyer[l.id];
-        people.push({ name: `Atty. ${l.full_name || 'Unnamed'}`, status: r ? r.response : 'none', avatar: l.avatar_url || '' });
+        const auto = !!clashes[l.id];
+        people.push({
+            name: `Atty. ${l.full_name || 'Unnamed'}`,
+            status: auto ? 'not_attending' : r ? r.response : 'none',
+            auto: auto,
+            avatar: l.avatar_url || ''
+        });
     });
     rows.forEach((r) => {
         if (seen.has(r.lawyer_id)) return;
@@ -2506,7 +2562,7 @@ function buildRsvpHtml(ev, statusInfo) {
                                 : escapeHtml(rsvpInitials(p.name))
                         }</span>
                         <span class="rsvp-name">${escapeHtml(p.name)}</span>
-                        ${rsvpStatusPill(p.status)}
+                        ${rsvpStatusPill(p.status, p.auto)}
                     </div>`
                     )
                     .join('')}
@@ -2519,6 +2575,11 @@ async function submitEventResponse(eventId, value, btn) {
     if (value !== 'attending' && value !== 'not_attending') return;
     const ev = (window.__openModalEvents || []).find((e) => String(e.id) === String(eventId));
     if (!ev || !ev.is_general) return;
+    const clash = (window.__eventConflicts[eventId] || {})[currentUser.id];
+    if (clash) {
+        showToast(`You already have "${clash.title}" at this time, so you can't attend.`, 'error');
+        return;
+    }
 
     const holder = btn.parentElement;
     const buttons = holder ? holder.querySelectorAll('button') : [btn];
@@ -5791,6 +5852,41 @@ function setupNotificationTabs() {
             if (activeContent) activeContent.classList.remove('hidden');
         });
     });
+}
+
+function startOfLocalDayISO() {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString();
+}
+
+function describeTimeUntil(startDate, endDate) {
+    const ms = new Date(startDate).getTime() - Date.now();
+    if (ms <= 0) {
+        const finished = !!endDate && Date.now() >= new Date(endDate).getTime();
+        if (finished) return { short: 'Done', long: 'Already finished', urgent: false, ms: ms, finished: true };
+        return { short: 'Now', long: 'Happening now', urgent: true, ms: ms, finished: false };
+    }
+    const totalMin = Math.floor(ms / 60000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+    let short;
+    let long;
+    if (days >= 1) {
+        short = days + 'd' + (hours > 0 ? ' ' + hours + 'h' : '');
+        long = plural(days, 'day') + (hours > 0 ? ' ' + plural(hours, 'hour') : '');
+    } else if (hours >= 1) {
+        short = hours + 'h' + (mins > 0 ? ' ' + mins + 'm' : '');
+        long = plural(hours, 'hour') + (mins > 0 ? ' ' + plural(mins, 'minute') : '');
+    } else if (mins >= 1) {
+        short = mins + 'm';
+        long = plural(mins, 'minute');
+    } else {
+        short = '<1m';
+        long = 'less than a minute';
+    }
+    return { short: short, long: 'Due in ' + long, urgent: ms <= 3 * 86400000, ms: ms, finished: false };
 }
 
 function formatDate(dateString) {
@@ -12091,14 +12187,13 @@ async function exportAuditPdf(rows, meta) {
         startY,
         margin: { left: M, right: M, top: 54, bottom: 50 },
         theme: 'striped',
-        head: [['Date & Time', 'Action', 'Record', 'Details', 'Done By', 'Record ID']],
+        head: [['Date & Time', 'Action', 'Record', 'Details', 'Done By']],
         body: rows.map((r) => [
             auditPdfText(r.when),
             auditPdfText(r.action),
             auditPdfText(r.entity),
             auditPdfText(r.details),
-            auditPdfText(r.user),
-            auditPdfText(r.recordId)
+            auditPdfText(r.user)
         ]),
         styles: { font: 'times', fontSize: 9, cellPadding: { top: 4, bottom: 4, left: 5, right: 5 }, overflow: 'linebreak', valign: 'top', textColor: INK, lineColor: RULE },
         headStyles: { fillColor: NAVY, textColor: 255, fontStyle: 'bold', fontSize: 9.5 },
@@ -12108,15 +12203,7 @@ async function exportAuditPdf(rows, meta) {
             1: { cellWidth: 66, fontStyle: 'bold' },
             2: { cellWidth: 76 },
             3: { cellWidth: 'auto' },
-            4: { cellWidth: 90 },
-            5: { cellWidth: 118 }
-        },
-        didParseCell: (d) => {
-            if (d.section === 'body' && d.column.index === 5) {
-                d.cell.styles.font = 'courier';
-                d.cell.styles.fontSize = 6.5;
-                d.cell.styles.textColor = MUTED;
-            }
+            4: { cellWidth: 90 }
         }
     });
 
@@ -12286,7 +12373,7 @@ async function exportAuditXlsx(rows, meta) {
     });
 
     const HEADER_ROW = 6;
-    const LAST_COL = 7;
+    const LAST_COL = 6;
     const ws = wb.addWorksheet('Audit Log', {
         views: [{ state: 'frozen', ySplit: HEADER_ROW, showGridLines: false }],
         pageSetup: {
@@ -12302,7 +12389,7 @@ async function exportAuditXlsx(rows, meta) {
             oddFooter: '&L&8JuriSync Law Firm Management - Confidential&C&8Audit Log Report&R&8Page &P of &N'
         }
     });
-    ws.columns = [{ width: 7 }, { width: 25 }, { width: 16 }, { width: 18 }, { width: 62 }, { width: 24 }, { width: 38 }];
+    ws.columns = [{ width: 7 }, { width: 25 }, { width: 16 }, { width: 18 }, { width: 62 }, { width: 24 }];
 
     putMerged(ws, 1, 1, LAST_COL, 'JURISYNC  |  LAW FIRM MANAGEMENT', { name: SERIF, size: 10, bold: true, color: { argb: GOLD } }, { vertical: 'middle', horizontal: 'left' });
     ws.getRow(1).height = 20;
@@ -12314,7 +12401,7 @@ async function exportAuditXlsx(rows, meta) {
     ws.getRow(4).height = 20;
     ws.getRow(5).height = 8;
 
-    const headers = ['No.', 'Date & Time', 'Action', 'Record Type', 'Details', 'Done By', 'Record ID'];
+    const headers = ['No.', 'Date & Time', 'Action', 'Record Type', 'Details', 'Done By'];
     const headRow = ws.getRow(HEADER_ROW);
     headers.forEach((text, i) => {
         const c = headRow.getCell(i + 1);
@@ -12329,7 +12416,7 @@ async function exportAuditXlsx(rows, meta) {
     rows.forEach((rec, i) => {
         const row = ws.getRow(HEADER_ROW + 1 + i);
         const when = auditLocalAsUtc(rec.iso);
-        const values = [i + 1, when || rec.when, rec.action, rec.entity, rec.details, rec.user, rec.recordId];
+        const values = [i + 1, when || rec.when, rec.action, rec.entity, rec.details, rec.user];
         values.forEach((v, idx) => {
             const c = row.getCell(idx + 1);
             c.value = v;
@@ -12340,7 +12427,6 @@ async function exportAuditXlsx(rows, meta) {
         });
         row.getCell(2).numFmt = 'mmm d, yyyy  h:mm AM/PM';
         row.getCell(3).font = { name: SANS, size: 10, bold: true, color: { argb: 'FF' + String(rec.color).replace('#', '').toUpperCase() } };
-        row.getCell(7).font = { name: 'Consolas', size: 9, color: { argb: MUTED } };
     });
 
     ws.autoFilter = { from: { row: HEADER_ROW, column: 1 }, to: { row: HEADER_ROW + rows.length, column: LAST_COL } };
@@ -12357,7 +12443,7 @@ async function exportAuditXlsx(rows, meta) {
             });
         };
         placeLogo(sm, 4, 159, 54);
-        placeLogo(ws, 6, 271, 46);
+        placeLogo(ws, 5, 173, 46);
     }
 
     const buffer = await wb.xlsx.writeBuffer();

@@ -631,6 +631,11 @@ body {
     color: #4f5b6d;
 }
 
+.bg-purple {
+    background: #e5e1d8;
+    color: #2f4a6b;
+}
+
 .upcoming-dl-item {
     border-left: 3px solid #d69b2d;
     padding-left: 15px;
@@ -4330,6 +4335,10 @@ input[type="password"]::-ms-clear {
 }
 :root[data-theme="dark"] .bg-red {
     background: #d64545;
+}
+:root[data-theme="dark"] .bg-purple {
+    background: rgba(61, 90, 128, 0.35);
+    color: #c4b5fd;
 }
 :root[data-theme="dark"] .bg-gray {
     background: #1b283c;
