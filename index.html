@@ -575,9 +575,6 @@
                     <button class="manage-tab-btn active" data-managetab="manage-active-lawyers">
                         <i class="fa-solid fa-user-check"></i> Active Lawyers
                     </button>
-                    <button class="manage-tab-btn" data-managetab="manage-secretaries">
-                        <i class="fa-solid fa-user-tie"></i> Secretaries
-                    </button>
                     <button class="manage-tab-btn" data-managetab="manage-archived-lawyers">
                         <i class="fa-solid fa-box-archive"></i> Archived Lawyers
                     </button>
@@ -592,19 +589,6 @@
                         <div class="ml-toolbar"><i class="fa-solid fa-magnifying-glass"></i><input type="search" id="manage-lawyers-search" placeholder="Search by name, phone or specialization" autocomplete="off"></div>
                         <div id="manage-lawyers-list-inject">
                             <p>Lawyer directory will be displayed here.</p>
-                        </div>
-                    </div>
-                </div>
-
-                <div id="manage-secretaries" class="manage-tab-content hidden">
-                    <div class="content-card">
-                        <div class="card-header-basic">
-                            <h3>Secretaries</h3>
-                            <span id="manage-secretaries-count">Loading...</span>
-                        </div>
-                        <div class="ml-toolbar"><i class="fa-solid fa-magnifying-glass"></i><input type="search" id="manage-secretaries-search" placeholder="Search by name, phone or specialization" autocomplete="off"></div>
-                        <div id="manage-secretaries-list-inject">
-                            <p>Loading secretaries...</p>
                         </div>
                     </div>
                 </div>
@@ -778,8 +762,41 @@
                             <input type="text" id="event-title" class="ev-input ev-input-lg" required placeholder="e.g., Initial Hearing">
                         </div>
 
+                        <div id="event-lawyer-only" class="ev-lawyer-only" style="display: none;">
+                            <div class="ev-section ev-section-case">
+                                <div class="ev-section-title"><i class="fa-solid fa-scale-balanced"></i> Linked Case</div>
+                                <div class="ev-field">
+                                    <div class="ev-select">
+                                        <select id="event-existing-case" aria-label="Linked Case">
+                                            <option value="">Loading your cases...</option>
+                                        </select>
+                                        <i class="fa-solid fa-chevron-down ev-select-icon"></i>
+                                    </div>
+                                    <p id="event-case-hint" class="ev-hint ev-hint-tight">Choose one of the cases you entered. New cases are added on the Cases page.</p>
+                                </div>
+                                <div id="event-case-info" class="ev-case-info hidden"></div>
+                            </div>
+
+                            <div class="ev-attach">
+                                <div class="ev-section-title"><i class="fa-solid fa-paperclip"></i> Attachment <span class="ev-opt">(optional)</span></div>
+                                <div class="ev-field">
+                                    <label for="event-attachment">Attach File</label>
+                                    <input type="file" id="event-attachment" class="ev-input ev-file">
+                                </div>
+                                <div class="ev-field">
+                                    <label for="event-attachment-name">File Name</label>
+                                    <input type="text" id="event-attachment-name" class="ev-input" maxlength="200" placeholder="Auto-fills when you choose a file (you can edit it)">
+                                    <p class="ev-hint ev-hint-tight">Saved to Documents and linked to this event/case.</p>
+                                </div>
+                            </div>
+                        </div>
+
                         <div class="ev-section">
                             <div class="ev-section-title"><i class="fa-regular fa-clock"></i> When</div>
+                            <label class="ev-allday" for="event-all-day">
+                                <input type="checkbox" id="event-all-day">
+                                <span>All-day event <small>Runs from 12:00 AM to 11:59 PM.</small></span>
+                            </label>
                             <div class="ev-row">
                                 <div class="ev-field">
                                     <label for="event-date">Date</label>
@@ -827,40 +844,11 @@
                             </div>
                         </div>
 
-                        <div class="ev-field">
+                        <div class="ev-field" id="event-lawyer-field">
                             <label for="event-lawyer">Assigned Lawyer</label>
                             <div class="ev-select">
                                 <select id="event-lawyer"></select>
                                 <i class="fa-solid fa-chevron-down ev-select-icon"></i>
-                            </div>
-                        </div>
-
-                        <div id="event-lawyer-only" class="ev-lawyer-only" style="display: none;">
-                            <div class="ev-section ev-section-case">
-                                <div class="ev-section-title"><i class="fa-solid fa-scale-balanced"></i> Linked Case</div>
-                                <div class="ev-field">
-                                    <div class="ev-select">
-                                        <select id="event-existing-case" aria-label="Linked Case">
-                                            <option value="">Loading your cases...</option>
-                                        </select>
-                                        <i class="fa-solid fa-chevron-down ev-select-icon"></i>
-                                    </div>
-                                    <p id="event-case-hint" class="ev-hint ev-hint-tight">Choose one of the cases you entered. New cases are added on the Cases page.</p>
-                                </div>
-                                <div id="event-case-info" class="ev-case-info hidden"></div>
-                            </div>
-
-                            <div class="ev-attach">
-                                <div class="ev-section-title"><i class="fa-solid fa-paperclip"></i> Attachment <span class="ev-opt">(optional)</span></div>
-                                <div class="ev-field">
-                                    <label for="event-attachment">Attach File</label>
-                                    <input type="file" id="event-attachment" class="ev-input ev-file">
-                                </div>
-                                <div class="ev-field">
-                                    <label for="event-attachment-name">File Name</label>
-                                    <input type="text" id="event-attachment-name" class="ev-input" maxlength="200" placeholder="Auto-fills when you choose a file (you can edit it)">
-                                    <p class="ev-hint ev-hint-tight">Saved to Documents and linked to this event/case.</p>
-                                </div>
                             </div>
                         </div>
 
@@ -953,7 +941,7 @@
                     <h2>Add New User</h2>
                     <button id="close-lawyer-modal-btn" class="btn-close" aria-label="Close" title="Close"><i class="fa-solid fa-xmark"></i></button>
                 </div>
-                <p>Create a lawyer or secretary account.</p>
+                <p>Create a lawyer account. An invitation will be emailed so they can set their own password.</p>
 
                 <form id="add-lawyer-form">
                     <div class="form-row">
@@ -982,21 +970,6 @@
                         </div>
                     </div>
 
-                    <div class="form-group">
-                        <label>Role</label>
-                        <div>
-                            <select id="add-lawyer-role" required>
-                                <option value="">Loading roles...</option>
-                            </select>
-                            <i class="fa-solid fa-chevron-down"></i>
-                        </div>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Password</label>
-                        <input type="password" id="add-lawyer-password" required placeholder="Minimum 6 characters">
-                    </div>
-
                     <div class="form-group" id="add-lawyer-spec-group">
                         <label>Specialization</label>
                         <div>
@@ -1011,7 +984,7 @@
                         </div>
                     </div>
 
-                    <button type="submit" class="btn-submit-full">Register User</button>
+                    <button type="submit" class="btn-submit-full">Send Invitation</button>
                 </form>
             </div>
         </div>
@@ -1149,14 +1122,6 @@
                         <label for="mc-address">Address <span class="mc-optional">(optional)</span></label>
                         <input type="text" id="mc-address">
                     </div>
-
-                    <label class="mc-portal-box" id="mc-portal-wrap" for="mc-create-portal" style="display: none;">
-                        <input type="checkbox" id="mc-create-portal">
-                        <span>
-                            <strong>Send portal access invite</strong>
-                            Emails the client a login link so they can view their case and message their lawyer.
-                        </span>
-                    </label>
 
                     <div class="mc-actions">
                         <button type="button" class="mc-cancel" id="mc-cancel">Cancel</button>
@@ -1372,7 +1337,7 @@
                         <label class="cm-attach-btn" for="case-email-attachment"><i class="fa-solid fa-paperclip"></i> Attach file</label>
                         <span class="cm-file-name" id="case-attach-name"></span>
                         <button type="button" class="cm-file-clear cm-hidden" id="case-attach-clear" aria-label="Remove attachment"><i class="fa-solid fa-xmark"></i></button>
-                        <button type="submit" class="cm-send"><i class="fa-solid fa-paper-plane"></i> Send Email</button>
+                        <button type="submit" class="cm-send"><i class="fa-solid fa-paper-plane"></i> Send</button>
                     </div>
                     <p class="cm-note"><i class="fa-regular fa-envelope"></i> <span id="case-email-note"></span></p>
                 </form>

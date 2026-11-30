@@ -465,6 +465,17 @@
         .a-slot:disabled { background: #f7f5f0; color: #94a3b8; cursor: not-allowed; border-color: #e5e1d8; }
         .a-slot:focus-visible, .a-cancel:focus-visible { outline: 2px solid #d9bd84; outline-offset: 2px; }
         .a-slot small { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; }
+        .a-cal { border: 1px solid #d8d2c4; border-radius: 10px; background: #fff; padding: 10px; margin-bottom: 14px; }
+        .a-cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 14px; font-weight: 700; color: var(--p-text); }
+        .a-cal-nav { width: 30px; height: 30px; border: 1px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--p-text); cursor: pointer; }
+        .a-cal-nav:disabled { opacity: 0.4; cursor: not-allowed; }
+        .a-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+        .a-cal-dow { text-align: center; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: #94a3b8; padding: 4px 0; }
+        .a-day { aspect-ratio: 1; border: 1px solid transparent; border-radius: 8px; background: #fff; color: var(--p-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .a-day:hover:not(:disabled) { background: #f7f2e8; border-color: #d9bd84; }
+        .a-day.sel { background: var(--p-navy); border-color: var(--p-navy); color: #fff; }
+        .a-day:disabled { background: #f7f5f0; color: #c3c9d3; cursor: not-allowed; }
+        .a-day:focus-visible, .a-cal-nav:focus-visible { outline: 2px solid #d9bd84; outline-offset: 2px; }
         .a-avail { font-size: 12px; font-weight: 600; color: var(--p-muted); min-height: 16px; }
         .a-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 4px; font-size: 12px; color: var(--p-muted); }
         .a-legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -1753,6 +1764,39 @@
             }
         }
 
+        function apptCalendarRender() {
+            const host = document.getElementById('a-cal');
+            if (!host) return;
+            const today = manilaToday();
+            const max = addDaysToDateStr(today, APPT_MAX_DAYS);
+            if (!apptState.cal) apptState.cal = { y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 };
+            const cal = apptState.cal;
+            const key = (y, m) => y * 12 + m;
+            const curKey = key(cal.y, cal.m);
+            const prevOff = curKey <= key(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1);
+            const nextOff = curKey >= key(Number(max.slice(0, 4)), Number(max.slice(5, 7)) - 1);
+            const first = new Date(Date.UTC(cal.y, cal.m, 1, 12));
+            const lead = first.getUTCDay();
+            const total = new Date(Date.UTC(cal.y, cal.m + 1, 0, 12)).getUTCDate();
+            const title = first.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+            let cells = '';
+            for (let i = 0; i < lead; i++) cells += '<span></span>';
+            for (let d = 1; d <= total; d++) {
+                const ds = cal.y + '-' + String(cal.m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+                const off = isWeekendDateStr(ds) || ds < today || ds > max;
+                const sel = apptState.date === ds;
+                cells += `<button type="button" class="a-day ${sel ? 'sel' : ''}" data-date="${ds}" aria-pressed="${sel}" ${off ? 'disabled aria-disabled="true"' : ''}>${d}</button>`;
+            }
+            const dows = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(l => `<span class="a-cal-dow">${l}</span>`).join('');
+            host.innerHTML = `
+                <div class="a-cal-head">
+                    <button type="button" class="a-cal-nav" data-cal-nav="-1" aria-label="Previous month" ${prevOff ? 'disabled' : ''}><i class="fa-solid fa-chevron-left"></i></button>
+                    <span>${title}</span>
+                    <button type="button" class="a-cal-nav" data-cal-nav="1" aria-label="Next month" ${nextOff ? 'disabled' : ''}><i class="fa-solid fa-chevron-right"></i></button>
+                </div>
+                <div class="a-cal-grid">${dows}${cells}</div>`;
+        }
+
         async function loadApptSlots(silent) {
             const c = activeCase();
             const date = apptState.date;
@@ -1827,7 +1871,8 @@
                     <div class="a-grid">
                         <div class="a-col">
                             <div class="a-step"><span class="a-step-num">1</span> Select a preferred date</div>
-                            <input type="date" id="a-date" class="a-input" min="${today}" max="${addDaysToDateStr(today, APPT_MAX_DAYS)}" aria-label="Preferred date">
+                            <input type="hidden" id="a-date">
+                            <div class="a-cal" id="a-cal"></div>
                             <div class="a-step" id="a-time-label"><span class="a-step-num">2</span> Select an available time</div>
                             <div class="a-avail" id="a-avail" aria-live="polite"></div>
                             <div class="a-slots" id="a-slots" role="group" aria-labelledby="a-time-label"></div>
@@ -1869,8 +1914,23 @@
                 renderApptSlots();
                 updateApptSubmitState();
                 const dateInput = document.getElementById('a-date');
+                apptCalendarRender();
+                document.getElementById('a-cal').addEventListener('click', (e) => {
+                    const nav = e.target.closest('[data-cal-nav]');
+                    if (nav && !nav.disabled) {
+                        const next = apptState.cal.m + Number(nav.dataset.calNav);
+                        apptState.cal = { y: apptState.cal.y + Math.floor(next / 12), m: ((next % 12) + 12) % 12 };
+                        apptCalendarRender();
+                        return;
+                    }
+                    const day = e.target.closest('.a-day');
+                    if (!day || day.disabled) return;
+                    dateInput.value = day.dataset.date;
+                    dateInput.dispatchEvent(new Event('change'));
+                });
                 dateInput.addEventListener('change', () => {
                     apptState.date = dateInput.value;
+                    apptCalendarRender();
                     apptState.time = null;
                     apptState.taken = [];
                     setApptStatus('');
@@ -1939,7 +1999,7 @@
                         ${r.notes ? `<div class="a-item-note"><b>Your notes:</b> ${escapeHtml(r.notes)}</div>` : ''}
                         ${r.decision_note ? `<div class="a-item-note"><b>Message from your attorney:</b> ${escapeHtml(r.decision_note)}</div>` : ''}
                         ${status === 'approved' ? '<div class="a-item-note">This appointment is confirmed. To change the schedule, please contact your attorney through Messages.</div>' : ''}
-                        ${status === 'pending' ? `<button type="button" class="a-cancel" data-appt-cancel="${escapeHtml(r.id)}">Withdraw request</button>` : ''}
+                        ${status === 'pending' ? `<button type="button" class="a-cancel" data-appt-cancel="${escapeHtml(r.id)}">Cancel request</button>` : ''}
                     </div>`;
             }).join('');
         }
@@ -1987,7 +2047,7 @@
         }
 
         async function cancelAppointmentRequest(id, btn) {
-            if (!id || !confirm('Withdraw this appointment request?')) return;
+            if (!id || !confirm('Cancel this appointment request?')) return;
             if (btn) btn.disabled = true;
             const { error } = await supabaseClient.rpc('portal_cancel_appointment', { p_id: id });
             if (error) {

@@ -936,8 +936,6 @@ async function updateSidebarUserInfo() {
             if (addLawyerBtnEl) addLawyerBtnEl.style.display = isAdminRole ? '' : 'none';
             const archivedTabBtnEl = document.querySelector('[data-managetab="manage-archived-lawyers"]');
             if (archivedTabBtnEl) archivedTabBtnEl.style.display = isAdminRole ? '' : 'none';
-            const secretariesTabBtnEl = document.querySelector('[data-managetab="manage-secretaries"]');
-            if (secretariesTabBtnEl) secretariesTabBtnEl.style.display = isAdminRole ? '' : 'none';
 
             const isStaffRole = globalRoleName === 'admin' || globalRoleName === 'secretary';
             const navAudits = document.getElementById('nav-audits');
@@ -946,8 +944,6 @@ async function updateSidebarUserInfo() {
             if (addClientBtnEl) addClientBtnEl.style.display = isStaffRole ? '' : 'none';
             const clientsFilterEl = document.getElementById('clients-status-filter');
             if (clientsFilterEl) clientsFilterEl.style.display = isStaffRole ? '' : 'none';
-            const portalWrapEl = document.getElementById('mc-portal-wrap');
-            if (portalWrapEl) portalWrapEl.style.display = isAdminRole ? '' : 'none';
             const approvalNoteEl = document.getElementById('mc-approval-note');
             if (approvalNoteEl)
                 approvalNoteEl.textContent = isAdminRole
@@ -4085,36 +4081,63 @@ function sanitizeFileName(name) {
         .replace(/^_+|_+$/g, '');
 }
 
-async function findDuplicateDocuments(title) {
+async function findDuplicateDocuments(title, sizeText) {
     const pattern = String(title || '').replace(/[\\%_]/g, '\\$&');
-    const { data, error } = await supabaseClient
+    const columns = 'id, title, size, created_at, case_id, cases(case_number), profiles(full_name)';
+    const byName = supabaseClient
         .from('documents')
-        .select('id, title, size, created_at, case_id, cases(case_number), profiles(full_name)')
+        .select(columns)
         .ilike('title', pattern)
         .order('created_at', { ascending: false })
         .limit(5);
-    if (error) {
-        console.error('Duplicate check failed:', error.message);
+    const bySize =
+        sizeText && sizeText !== '0.00 MB'
+            ? supabaseClient
+                  .from('documents')
+                  .select(columns)
+                  .eq('size', sizeText)
+                  .order('created_at', { ascending: false })
+                  .limit(5)
+            : Promise.resolve({ data: [], error: null });
+    const [nameResult, sizeResult] = await Promise.all([byName, bySize]);
+    if (nameResult.error || sizeResult.error) {
+        console.error('Duplicate check failed:', (nameResult.error || sizeResult.error).message);
         return [];
     }
-    return data || [];
+    const seen = new Set();
+    return [...(nameResult.data || []), ...(sizeResult.data || [])].filter((d) => {
+        if (seen.has(d.id)) return false;
+        seen.add(d.id);
+        return true;
+    });
 }
 
 async function confirmDuplicateUpload(file, title) {
-    const matches = await findDuplicateDocuments(title);
-    if (!matches.length) return true;
     const sizeText = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-    const sameSize = matches.some((m) => m.size === sizeText);
-    const first = matches[0];
+    const matches = await findDuplicateDocuments(title, sizeText);
+    if (!matches.length) return true;
+    const wanted = String(title || '').trim().toLowerCase();
+    const sameName = (d) => String(d.title || '').trim().toLowerCase() === wanted;
+    const sameSize = (d) => d.size === sizeText;
+    const first =
+        matches.find((d) => sameName(d) && sameSize(d)) ||
+        matches.find((d) => sameSize(d)) ||
+        matches.find((d) => sameName(d)) ||
+        matches[0];
     const where = first.cases && first.cases.case_number ? 'Case ' + first.cases.case_number : 'general documents';
     const by = first.profiles && first.profiles.full_name ? ' by ' + first.profiles.full_name : '';
     const when = new Date(first.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-    const lead = sameSize
-        ? 'A document with the same name and file size is already in the system.'
-        : 'A document with the same name is already in the system, but the file size is different.';
+    let lead;
+    if (sameName(first) && sameSize(first)) {
+        lead = 'A document with the same name and file size is already in the system.';
+    } else if (sameSize(first)) {
+        lead = 'A document with the same file size but a different name is already in the system. It may be the same file under another name.';
+    } else {
+        lead = 'A document with the same name is already in the system, but the file size is different.';
+    }
     return confirmDialog({
         title: 'Possible duplicate document',
-        message: `${lead} "${first.title}" was uploaded${by} on ${when} (${where}). If this is an updated copy, cancel and use "New version" on the existing document instead. Upload this file anyway?`,
+        message: `${lead} \"${first.title}\" was uploaded${by} on ${when} (${where}). If this is an updated copy, cancel and use \"New version\" on the existing document instead. Upload this file anyway?`,
         confirmLabel: 'Upload anyway',
         cancelLabel: 'Cancel'
     });
@@ -4966,7 +4989,7 @@ const PERF_RANGES = [
     { value: '6', option: 'Last 6 months', title: 'last 6 months' },
     { value: '12', option: 'Last 12 months', title: 'last 12 months' },
     { value: '24', option: 'Last 24 months', title: 'last 24 months' },
-    { value: 'ytd', option: 'This year so far', title: 'this year' }
+    { value: 'ytd', option: 'Current year (' + new Date().getFullYear() + ')', title: 'this year' }
 ];
 
 function perfMonthCount() {
@@ -5461,7 +5484,7 @@ const NOTIF_STYLES = {
 };
 
 const EMAIL_STATUS = {
-    pending: { label: 'Pending', bg: '#f8edd2', color: '#a2711a' },
+    pending: { label: 'Sending', bg: '#f8edd2', color: '#a2711a' },
     processing: { label: 'Sending', bg: '#efe4cc', color: '#8f6f33' },
     sent: { label: 'Sent', bg: '#dff1e9', color: '#16835d' },
     failed: { label: 'Failed', bg: '#f9e1e1', color: '#c23a3a' }
@@ -5483,7 +5506,7 @@ function emailTimeText(m) {
     if (m.status === 'processing') return 'Sending now';
     if (m.attempts > 0 && m.next_attempt_at)
         return `Retry ${m.attempts} scheduled for ${formatStamp(m.next_attempt_at)}`;
-    return `Queued ${formatTimeAgo(m.created_at)}`;
+    return formatTimeAgo(m.created_at);
 }
 
 function updateNotificationCounters(unread, high) {
@@ -5995,9 +6018,40 @@ function handleEventCaseSelectChange() {
     info.classList.remove('hidden');
 }
 
+function applyEventAllDay(on) {
+    const startTime = document.getElementById('event-time');
+    const endTime = document.getElementById('event-end-time');
+    const hint = document.getElementById('event-end-hint');
+    const box = document.getElementById('event-all-day');
+    if (box) box.checked = !!on;
+    if (!startTime || !endTime) return;
+    if (on) {
+        window.__eventTimesBeforeAllDay = { start: startTime.value, end: endTime.value };
+        startTime.value = '00:00';
+        endTime.value = '23:59';
+    } else {
+        const prev = window.__eventTimesBeforeAllDay;
+        const wasAllDay = startTime.disabled;
+        if (wasAllDay) {
+            startTime.value = prev ? prev.start : '';
+            endTime.value = prev ? prev.end : '';
+        }
+        window.__eventTimesBeforeAllDay = null;
+    }
+    startTime.disabled = !!on;
+    endTime.disabled = !!on;
+    if (hint) {
+        hint.innerHTML = on
+            ? '<i class="fa-solid fa-circle-info"></i> All-day events run from 12:00 AM to 11:59 PM. Set an end date to span several days.'
+            : '<i class="fa-solid fa-circle-info"></i> Leave blank to default to 1 hour after the start time.';
+    }
+}
+
 async function prepareEventModal() {
     const lawyerSelect = document.getElementById('event-lawyer');
     const lawyerOnlySection = document.getElementById('event-lawyer-only');
+    const lawyerFieldWrap = document.getElementById('event-lawyer-field');
+    if (lawyerFieldWrap) lawyerFieldWrap.style.display = 'none';
 
     const eventDateInput = document.getElementById('event-date');
     const eventEndDateInput = document.getElementById('event-end-date');
@@ -6152,6 +6206,7 @@ function setupAddEventModal() {
 
     function resetEventForm() {
         if (form) form.reset();
+        applyEventAllDay(false);
         clearEventFieldErrors();
 
         const customInput = document.getElementById('event-location-custom');
@@ -6275,6 +6330,9 @@ function setupAddEventModal() {
         return false;
     }
 
+    const allDayBox = document.getElementById('event-all-day');
+    if (allDayBox) allDayBox.addEventListener('change', () => applyEventAllDay(allDayBox.checked));
+
     if (openBtn) {
         openBtn.addEventListener('click', () => {
             resetEventForm();
@@ -6330,9 +6388,10 @@ function setupAddEventModal() {
 
             const title = document.getElementById('event-title').value;
             const date = document.getElementById('event-date').value;
-            const timeInput = document.getElementById('event-time').value;
+            const isAllDay = !!document.getElementById('event-all-day')?.checked;
+            const timeInput = isAllDay ? '00:00' : document.getElementById('event-time').value;
             const endDateInput = document.getElementById('event-end-date').value;
-            const endTimeInput = document.getElementById('event-end-time').value;
+            const endTimeInput = isAllDay ? '23:59' : document.getElementById('event-end-time').value;
             const priority = document.getElementById('event-priority').value;
 
             const locationSelectVal = document.getElementById('event-location').value;
@@ -6394,8 +6453,12 @@ function setupAddEventModal() {
                     ? new Date(eventEndDateTimeISO) - new Date(eventDateTimeISO)
                     : 60 * 60 * 1000;
                 const newStart = new Date(eventDateTimeISO);
-                const rangeStart = new Date(newStart.getTime() - bufferMs + 1000).toISOString();
-                const rangeEnd = new Date(newStart.getTime() + bufferMs - 1000).toISOString();
+                const rangeStart = isAllDay
+                    ? newStart.toISOString()
+                    : new Date(newStart.getTime() - bufferMs + 1000).toISOString();
+                const rangeEnd = isAllDay
+                    ? new Date(eventEndDateTimeISO).toISOString()
+                    : new Date(newStart.getTime() + bufferMs - 1000).toISOString();
 
                 const { data: nearbyLawyerEvents, error: bufferCheckError } = await supabaseClient
                     .from('calendar_events')
@@ -6425,8 +6488,12 @@ function setupAddEventModal() {
                     ? new Date(eventEndDateTimeISO) - new Date(eventDateTimeISO)
                     : 60 * 60 * 1000;
                 const newStart = new Date(eventDateTimeISO);
-                const rangeStart = new Date(newStart.getTime() - bufferMs + 1000).toISOString();
-                const rangeEnd = new Date(newStart.getTime() + bufferMs - 1000).toISOString();
+                const rangeStart = isAllDay
+                    ? newStart.toISOString()
+                    : new Date(newStart.getTime() - bufferMs + 1000).toISOString();
+                const rangeEnd = isAllDay
+                    ? new Date(eventEndDateTimeISO).toISOString()
+                    : new Date(newStart.getTime() + bufferMs - 1000).toISOString();
 
                 const { data: nearbyRoomEvents, error: roomCheckError } = await supabaseClient
                     .from('calendar_events')
@@ -7245,9 +7312,25 @@ function disableBrowserAutofill() {
         const f = document.getElementById(id);
         if (f) f.setAttribute('autocomplete', 'off');
     });
+    ['add-lawyer-mi', 'mc-mi'].forEach(bindMiddleInitialInput);
+}
 
-    const tempPw = document.getElementById('add-lawyer-password');
-    if (tempPw) tempPw.setAttribute('autocomplete', 'new-password');
+function bindMiddleInitialInput(id) {
+    const input = document.getElementById(id);
+    if (!input || input.dataset.miBound) return;
+    input.dataset.miBound = '1';
+    input.maxLength = 2;
+    input.placeholder = 'A.';
+    input.pattern = '[A-Za-z]\\.';
+    input.title = 'One letter followed by a period, for example A.';
+    input.addEventListener('input', (e) => {
+        if (e.inputType && e.inputType.indexOf('delete') === 0) {
+            input.value = '';
+            return;
+        }
+        const letter = (input.value.match(/[A-Za-z]/) || [''])[0].toUpperCase();
+        input.value = letter ? letter + '.' : '';
+    });
 }
 
 function formatClientFullName(fname, mi, lname) {
@@ -7264,12 +7347,6 @@ function isAdminUser() {
 }
 function isStaffUser() {
     return globalRoleName === 'admin' || globalRoleName === 'secretary';
-}
-function canInviteClients() {
-    return globalRoleName === 'admin' || globalRoleName === 'lawyer';
-}
-function clientNeedsPortalInvite(c) {
-    return c.approval_status === 'approved' && !!c.client_email && !c.auth_user_id;
 }
 
 function rowIsLead(r) {
@@ -7422,7 +7499,6 @@ function paintClientsDirectory() {
         return `<th class="ct-sortable${active ? ' ct-sorted' : ''}" data-client-sort="${key}" tabindex="0" role="button" aria-label="Sort by ${label}">${label} <i class="fa-solid ${arrow}"></i></th>`;
     };
 
-    const hasInviteSlot = clients.some((c) => !c.archived_at && canInviteClients() && clientNeedsPortalInvite(c));
     const hasMainSlot = isAdminUser();
 
     pagerBind('clients', paintClientsDirectory, 'clients-list-inject');
@@ -7467,15 +7543,6 @@ function paintClientsDirectory() {
 
             const actions = [];
             const menuButtons = [];
-            if (hasInviteSlot) {
-                actions.push(
-                    `<span class="ct-slot ct-slot-invite">${
-                        !isArchived && canInviteClients() && clientNeedsPortalInvite(c)
-                            ? textBtn('invite', 'fa-paper-plane', 'Send invite', 'ct-amber')
-                            : ''
-                    }</span>`
-                );
-            }
             if (hasMainSlot) {
                 let mainHtml = '';
                 if (isArchived) {
@@ -7606,9 +7673,7 @@ function openClientViewModal(client) {
 }
 
 async function handleClientAction(action, clientId) {
-    if (action === 'invite') {
-        if (!canInviteClients()) return;
-    } else if (action !== 'view' && !isAdminUser()) {
+    if (action !== 'view' && !isAdminUser()) {
         return;
     }
     const client = (window.__clientsDirectory || []).find((c) => String(c.id) === String(clientId));
@@ -7617,8 +7682,6 @@ async function handleClientAction(action, clientId) {
     try {
         if (action === 'view') {
             openClientViewModal(client);
-        } else if (action === 'invite') {
-            await sendPortalInviteToClient(client);
         } else if (action === 'approve' || action === 'assign') {
             await openTeamModal('client', client.id, { approve: action === 'approve' });
         } else if (action === 'reject') {
@@ -7701,49 +7764,26 @@ async function handleClientAction(action, clientId) {
     }
 }
 
-async function sendPortalInviteToClient(client) {
-    if (window.__portalInviteBusy) return;
-    if (!client.client_email) {
-        showToast('This client has no email address. Add one first, then send the invite.', 'warning');
-        return;
-    }
-    if (client.approval_status !== 'approved') {
-        showToast('Only approved clients can be invited to the portal.', 'warning');
-        return;
-    }
-    const ok = await confirmDialog({
-        title: 'Send portal invite',
-        confirmLabel: 'Send invite',
-        message: `Email a client portal invite to ${client.client_email}?`
-    });
-    if (!ok) return;
-
-    window.__portalInviteBusy = true;
-    showToast(`Sending invite to ${client.client_email}...`, 'info');
-    try {
-        const { error: inviteError } = await supabaseClient.functions.invoke('invite-client', {
-            body: {
-                client_id: client.id,
-                redirect_to:
-                    window.location.origin + window.location.pathname.replace('index.html', '') + 'client-login.html'
-            }
-        });
-        if (inviteError) {
-            let detail = inviteError.message;
-            try {
-                const errBody = await inviteError.context.json();
-                if (errBody && errBody.error) detail = errBody.error;
-            } catch (e) {}
-            console.error('Portal invite error:', inviteError);
-            showToast(`The portal invite could not be sent: ${detail}`, 'error');
-            return;
+async function autoInviteClientToPortal(clientId, email) {
+    if (!email) return { sent: false, skipped: true };
+    const { error: inviteError } = await supabaseClient.functions.invoke('invite-client', {
+        body: {
+            client_id: clientId,
+            redirect_to:
+                window.location.origin + window.location.pathname.replace('index.html', '') + 'client-login.html'
         }
-        await logAuditActivity('UPDATE', 'Clients', `Sent portal invite to client: ${client.client_name}`, client.id);
-        showToast(`A portal invite was emailed to ${client.client_email}.`, 'success');
-        await renderClientsView();
-    } finally {
-        window.__portalInviteBusy = false;
+    });
+    if (inviteError) {
+        let detail = inviteError.message;
+        try {
+            const errBody = await inviteError.context.json();
+            if (errBody && errBody.error) detail = errBody.error;
+        } catch (e) {}
+        console.error('Portal invite error:', inviteError);
+        return { sent: false, detail: detail };
     }
+    await logAuditActivity('UPDATE', 'Clients', 'Sent portal invite to client', clientId);
+    return { sent: true };
 }
 
 function openEditClientModal(client) {
@@ -7927,6 +7967,15 @@ function setupTeamModal() {
                         .eq('id', Number(id));
                     if (approveError) throw approveError;
                     await logAuditActivity('UPDATE', 'Clients', `Approved client and assigned lawyer team`, id);
+                    const approvedClient = (window.__clientsDirectory || []).find((c) => String(c.id) === String(id));
+                    if (approvedClient && approvedClient.client_email && !approvedClient.auth_user_id) {
+                        const approvalInvite = await autoInviteClientToPortal(approvedClient.id, approvedClient.client_email);
+                        if (approvalInvite.sent) {
+                            showToast(`A portal invite was emailed to ${approvedClient.client_email}.`, 'success');
+                        } else if (!approvalInvite.skipped) {
+                            showToast(`The portal invite could not be sent: ${approvalInvite.detail}`, 'error');
+                        }
+                    }
                 } else {
                     await logAuditActivity('UPDATE', 'Clients', `Updated assigned lawyer team`, id);
                 }
@@ -8500,11 +8549,6 @@ window.openCaseReports = async function (caseId, initialTab) {
                     actions.push(
                         `<button type="button" class="cr-icon-btn" data-act="edit" data-id="${r.id}" title="Edit report" aria-label="Edit report"><i class="fa-solid fa-pen"></i></button>`
                     );
-                    if (hasClient) {
-                        actions.push(
-                            `<button type="button" class="cr-icon-btn ${shared ? 'is-on' : ''}" data-act="share" data-id="${r.id}" title="${shared ? 'Hide from client' : 'Share with client'}" aria-label="${shared ? 'Hide from client' : 'Share with client'}"><i class="fa-solid ${shared ? 'fa-eye-slash' : 'fa-eye'}"></i></button>`
-                        );
-                    }
                 }
                 if (isAdmin) {
                     actions.push(
@@ -8587,11 +8631,7 @@ window.openCaseReports = async function (caseId, initialTab) {
                             <input type="text" id="cr-f-steps" class="cr-input" maxlength="500" placeholder="e.g., Submit position paper" value="${escapeHtml(r.next_steps || '')}"></label>
                     </div>
                     <div class="cr-help"><i class="fa-regular fa-calendar-check" aria-hidden="true"></i><span>A next hearing is added to the Calendar automatically.</span></div>
-                    <label class="cr-share${hasClient ? '' : ' is-disabled'}">
-                        <input type="checkbox" id="cr-f-share"${r.visible_to_client ? ' checked' : ''}${hasClient ? '' : ' disabled'}>
-                        <span><strong>Share with client</strong>
-                        <small>${hasClient ? escapeHtml(clientLabel) + ' will see this report in their portal.' : 'Link a client to this case first.'}</small></span>
-                    </label>
+                    <div class="cr-help"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i><span>${hasClient ? escapeHtml(clientLabel) + ' will see this report in their portal automatically.' : 'Link a client to this case so reports can be shared with them.'}</span></div>
                     <div class="cr-form-actions">
                         <button type="button" class="cr-btn-ghost" data-act="cancel">Cancel</button>
                         <button type="submit" class="cr-btn-primary" id="cr-save">${state.editingId ? 'Save changes' : 'Save report'}</button>
@@ -8679,7 +8719,7 @@ window.openCaseReports = async function (caseId, initialTab) {
             outcome: val('cr-f-outcome') || null,
             next_hearing_date: nextDate && !isNaN(nextDate) ? nextDate.toISOString() : null,
             next_steps: val('cr-f-steps') || null,
-            visible_to_client: hasClient && !!overlay.querySelector('#cr-f-share')?.checked
+            visible_to_client: !!hasClient
         };
 
         const saveBtn = overlay.querySelector('#cr-save');
@@ -8744,33 +8784,6 @@ window.openCaseReports = async function (caseId, initialTab) {
                 saveBtn.textContent = idle;
             }
         }
-    }
-
-    async function toggleShare(id) {
-        const r = byId(id);
-        if (!r || !hasClient) return;
-        const makeVisible = !r.visible_to_client;
-        if (makeVisible) {
-            const ok = await confirmDialog({
-                title: 'Share with client',
-                confirmLabel: 'Share',
-                message: `Share "${r.title}" with ${clientLabel}? They will be able to read it in their portal.`
-            });
-            if (!ok) return;
-        }
-        const { data, error } = await supabaseClient
-            .from('case_reports')
-            .update({ visible_to_client: makeVisible })
-            .eq('id', id)
-            .select('id');
-        if (error || !data || data.length === 0) {
-            showToast('Could not update sharing: ' + (error ? error.message : 'permission denied'), 'error');
-            return;
-        }
-        showToast(makeVisible ? 'Report shared with the client.' : 'Report hidden from the client.', 'success');
-        state.timeline = null;
-        await loadReports();
-        renderList();
     }
 
     async function deleteReport(id) {
@@ -8864,9 +8877,6 @@ window.openCaseReports = async function (caseId, initialTab) {
                 }
                 break;
             }
-            case 'share':
-                toggleShare(id);
-                break;
             case 'delete':
                 deleteReport(id);
                 break;
@@ -9527,7 +9537,6 @@ function setupManageClients() {
             }
             const phone = phoneCheck.clean;
             const address = val('mc-address');
-            const wantsPortal = isAdminUser() && !!document.getElementById('mc-create-portal')?.checked;
 
             setBusy('Checking...');
             try {
@@ -9572,27 +9581,13 @@ function setupManageClients() {
                     ? `${clientName} was added and approved. Use "Assign lawyers" to give them a lead lawyer.`
                     : `${clientName} was submitted. An administrator will approve or reject it.`;
 
-                if (wantsPortal && email) {
+                if (newClient.approval_status === 'approved' && email) {
                     setBusy('Sending invite...');
-                    const { error: inviteError } = await supabaseClient.functions.invoke('invite-client', {
-                        body: {
-                            client_id: newClient.id,
-                            redirect_to:
-                                window.location.origin +
-                                window.location.pathname.replace('index.html', '') +
-                                'client-login.html'
-                        }
-                    });
-                    if (inviteError) {
-                        let detail = inviteError.message;
-                        try {
-                            const errBody = await inviteError.context.json();
-                            if (errBody && errBody.error) detail = errBody.error;
-                        } catch (e) {}
-                        console.error('Portal invite error:', inviteError);
-                        message += `\n\nThe portal invite could not be sent: ${detail}`;
-                    } else {
+                    const inviteResult = await autoInviteClientToPortal(newClient.id, email);
+                    if (inviteResult.sent) {
                         message += `\n\nA portal invite was emailed to ${email}.`;
+                    } else {
+                        message += `\n\nThe portal invite could not be sent: ${inviteResult.detail}`;
                     }
                 }
 
@@ -9828,7 +9823,7 @@ async function loadCaseEmails(caseId) {
                     const shownBody = m.secure_body != null ? m.secure_body : m.body;
                     const metaStatus =
                         status === 'sent'
-                            ? '<span class="cm-sent"><i class="fa-solid fa-check"></i> Emailed</span>'
+                            ? '<span class="cm-sent"><i class="fa-solid fa-check"></i> Sent</span>'
                             : `${emailStatusBadge(status)} <span>${escapeHtml(emailTimeText(m))}</span>`;
                     const failed =
                         status === 'failed'
@@ -9953,11 +9948,11 @@ function setupCaseDetailModal() {
                 if (threadEl) delete threadEl.dataset.loadedFor;
                 await loadCaseEmails(caseId);
             } catch (error) {
-                showToast('Email could not be queued: ' + error.message, 'error');
+                showToast('Email could not be sent: ' + error.message, 'error');
             } finally {
                 if (submitBtn) {
                     submitBtn.disabled = false;
-                    submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send Email';
+                    submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send';
                 }
             }
         });
@@ -10226,40 +10221,7 @@ function setupAddLawyerModal() {
         openBtn.addEventListener('click', async () => {
             if (globalRoleName !== 'admin') return;
             if (form) form.reset();
-            const tempPwInput = document.getElementById('add-lawyer-password');
-            if (tempPwInput) tempPwInput.placeholder = 'Min. 8 characters, with a letter and a number';
             modal.classList.remove('hidden');
-
-            const roleSel = document.getElementById('add-lawyer-role');
-            const specGroup = document.getElementById('add-lawyer-spec-group');
-            if (!roleSel) return;
-            try {
-                const { data: roles, error } = await supabaseClient
-                    .from('roles')
-                    .select('id, name')
-                    .in('name', ['lawyer', 'secretary'])
-                    .order('id', { ascending: true });
-                if (error) throw error;
-                roleSel.innerHTML = (roles || [])
-                    .map((r) => `<option value="${r.id}" data-name="${r.name}">${roleLabel(r.name)}</option>`)
-                    .join('');
-            } catch (err) {
-                console.error('Error loading roles:', err);
-                roleSel.innerHTML = '<option value="">Could not load roles</option>';
-            }
-            const syncSpec = () => {
-                const name = roleSel.options[roleSel.selectedIndex]?.dataset.name;
-                if (specGroup) specGroup.style.display = name === 'secretary' ? 'none' : '';
-                const pwInput = document.getElementById('add-lawyer-password');
-                const pwGroup = pwInput ? pwInput.closest('.form-group') : null;
-                const invite = name === 'lawyer';
-                if (pwGroup) pwGroup.style.display = invite ? 'none' : '';
-                if (pwInput) pwInput.required = !invite;
-                const submit = form ? form.querySelector('button[type="submit"]') : null;
-                if (submit) submit.textContent = invite ? 'Send Invitation' : 'Register User';
-            };
-            roleSel.onchange = syncSpec;
-            syncSpec();
         });
     }
 
@@ -10283,7 +10245,7 @@ function setupAddLawyerModal() {
             const submitBtn = form.querySelector('button[type="submit"]');
             if (submitBtn) {
                 submitBtn.disabled = true;
-                submitBtn.innerText = 'Registering...';
+                submitBtn.innerText = 'Sending...';
             }
 
             const fname = document.getElementById('add-lawyer-fname').value.trim();
@@ -10291,70 +10253,45 @@ function setupAddLawyerModal() {
             const lname = document.getElementById('add-lawyer-lname').value.trim();
             const email = document.getElementById('add-lawyer-email').value.trim();
             const phone = lawyerPhoneCheck.clean;
-            const password = document.getElementById('add-lawyer-password').value;
-            const roleSel = document.getElementById('add-lawyer-role');
-            const roleId = Number(roleSel.value);
-            const roleName = roleSel.options[roleSel.selectedIndex]?.dataset.name || 'lawyer';
-            const isLawyerRole = roleName === 'lawyer';
-            const spec = isLawyerRole ? document.getElementById('add-lawyer-spec').value : null;
+            const spec = document.getElementById('add-lawyer-spec').value;
 
-            const formattedName = `${fname} ${mi ? mi + '. ' : ''}${lname}`.trim();
+            const formattedName = `${fname} ${mi ? mi.replace(/\./g, '') + '. ' : ''}${lname}`.trim();
 
             try {
-                if (isLawyerRole) {
-                    const { data, error } = await supabaseClient.functions.invoke('invite-lawyer', {
-                        body: {
-                            action: 'create',
-                            email: email,
-                            full_name: formattedName,
-                            phone: phone,
-                            specialization: spec
-                        }
-                    });
-                    if (error) throw new Error(await readFunctionError(error));
-                    if (data && data.invitation_sent === false) {
-                        showToast(
-                            `Atty. ${formattedName} was created as Pending, but the invitation email could not be sent. Use Resend Invitation.`,
-                            'warning'
-                        );
-                    } else {
-                        showToast(
-                            `Invitation sent to ${email}. Atty. ${formattedName} is Pending until they accept.`,
-                            'success'
-                        );
+                const { data, error } = await supabaseClient.functions.invoke('invite-lawyer', {
+                    body: {
+                        action: 'create',
+                        email: email,
+                        full_name: formattedName,
+                        phone: phone,
+                        specialization: spec
                     }
+                });
+                if (error) throw new Error(await readFunctionError(error));
+                if (data && data.invitation_sent === false) {
+                    showToast(
+                        `Atty. ${formattedName} was created as Pending, but the invitation email could not be sent. Use Resend Invitation.`,
+                        'warning'
+                    );
                 } else {
-                    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-                        throw new Error('The password must be at least 8 characters and include a letter and a number.');
-                    }
-                    const { error } = await supabaseClient.functions.invoke('create-user', {
-                        body: {
-                            email: email,
-                            password: password,
-                            full_name: formattedName,
-                            phone: phone,
-                            specialization: spec,
-                            role_id: roleId
-                        }
-                    });
-                    if (error) throw new Error('Failed to register user: ' + (await readFunctionError(error)));
-                    showToast(`Secretary ${formattedName} successfully registered!`, 'success');
+                    showToast(
+                        `Invitation sent to ${email}. Atty. ${formattedName} is Pending until they accept.`,
+                        'success'
+                    );
                 }
-
                 form.reset();
                 modal.classList.add('hidden');
 
                 renderLawyerStatusWidget();
                 prepareEventModal();
                 renderManageLawyersList();
-                renderSecretariesList();
             } catch (error) {
                 console.error('Error adding user:', error);
                 showToast('Error: \n' + error.message, 'error');
             } finally {
                 if (submitBtn) {
                     submitBtn.disabled = false;
-                    submitBtn.innerText = 'Register User';
+                    submitBtn.innerText = 'Send Invitation';
                 }
             }
         });
@@ -10590,7 +10527,6 @@ function setupEditLawyerModal() {
                         : 'Lawyer profile successfully updated!',
                     'success'
                 );
-                if (isSecretaryEdit) renderSecretariesList();
                 modal.classList.add('hidden');
 
                 renderManageLawyersList();
@@ -10743,7 +10679,6 @@ async function fetchProfileNameMap(ids) {
 
 function refreshUserDirectories() {
     renderManageLawyersList();
-    renderSecretariesList();
     renderArchivedLawyersList();
     renderLawyerStatusWidget();
     prepareEventModal();
@@ -10888,86 +10823,6 @@ window.openArchiveLawyerModal = async function (id, name) {
     } catch (err) {
         console.error('Archive modal error:', err);
         modal.body.innerHTML = errorStateHtml("Could not check this lawyer's assignments.", null);
-    }
-};
-
-window.openChangeRoleModal = async function (id, name, currentRole) {
-    if (globalRoleName !== 'admin') return;
-    const toRole = currentRole === 'lawyer' ? 'secretary' : 'lawyer';
-    const label = (r) => (r === 'lawyer' ? 'Lawyer' : 'Secretary');
-    const modal = openUserModal(
-        'Change Role',
-        `${escapeHtml(name)}: ${label(currentRole)} &rarr; ${label(toRole)}`,
-        '<p style="color:#64748b; text-align:center; padding:20px;">Checking assignments...</p>'
-    );
-
-    try {
-        let hasWork = false;
-        let others = [];
-        let middle = '';
-
-        if (currentRole === 'lawyer') {
-            const [work, allLawyers] = await Promise.all([getLawyerWorkSummary(id), getActiveLawyersData()]);
-            others = allLawyers.filter((l) => l.id !== id);
-            hasWork = work.cases + work.clients + work.events > 0;
-            if (!hasWork) {
-                middle =
-                    '<p style="font-size:13px; color:#4f5b6d; margin:0 0 16px 0;">They have no active assignments. As a secretary they will no longer be assignable to cases or clients.</p>';
-            } else if (others.length === 0) {
-                middle = `${workSummaryHtml(work)}<p style="font-size:13px; color:#d64545; margin:0 0 16px 0;">There is no other active lawyer to take over this work. Add or restore a lawyer first.</p>`;
-            } else {
-                middle = workSummaryHtml(work) + replacementSelectHtml(others);
-            }
-        } else {
-            middle = `
-                    <p style="font-size:13px; color:#4f5b6d; margin:0 0 14px 0;">As a lawyer they can be assigned clients and cases.</p>
-                    <label style="display:block; font-size:13px; font-weight:600; color:#101b2d; margin-bottom:6px;">Specialization</label>
-                    <div style="position:relative; margin-bottom:16px;">
-                        <select id="um-spec" style="width:100%; padding:10px 12px; border:1px solid #d8d2c4; border-radius:6px; background:#f7f5f0; font-family:inherit; appearance:none;">
-                            ${SPECIALIZATIONS.map((sp) => `<option value="${escapeHtml(sp)}">${escapeHtml(sp)}</option>`).join('')}
-                        </select>
-                        <i class="fa-solid fa-chevron-down" style="position:absolute; right:12px; top:14px; color:#64748b; pointer-events:none; font-size:12px;"></i>
-                    </div>`;
-        }
-
-        middle +=
-            '<p style="font-size:12px; color:#64748b; margin:0 0 12px 0;">The change applies immediately. If they are signed in, they should sign in again to see the right menus.</p>';
-
-        modal.body.innerHTML = middle + modalButtonsHtml('Change role', '#c5a15d');
-        const confirmBtn = modal.body.querySelector('#um-confirm');
-        const errEl = modal.body.querySelector('#um-error');
-        modal.body.querySelector('#um-cancel').addEventListener('click', modal.close);
-        if (currentRole === 'lawyer' && hasWork && others.length === 0) confirmBtn.disabled = true;
-
-        confirmBtn.addEventListener('click', async () => {
-            const replacement =
-                currentRole === 'lawyer' && hasWork ? (modal.body.querySelector('#um-replacement') || {}).value : '';
-            if (currentRole === 'lawyer' && hasWork && !replacement) {
-                errEl.textContent = 'Choose the lawyer who will take over.';
-                return;
-            }
-            const spec = toRole === 'lawyer' ? (modal.body.querySelector('#um-spec') || {}).value : null;
-            confirmBtn.disabled = true;
-            confirmBtn.textContent = 'Working...';
-            const { error } = await supabaseClient.rpc('change_user_role', {
-                p_user_id: id,
-                p_new_role: toRole,
-                p_replacement: replacement || null,
-                p_specialization: spec
-            });
-            if (error) {
-                errEl.textContent = error.message;
-                confirmBtn.disabled = false;
-                confirmBtn.textContent = 'Change role';
-                return;
-            }
-            modal.close();
-            showToast(`${name} is now a ${label(toRole).toLowerCase()}.`, 'success');
-            refreshUserDirectories();
-        });
-    } catch (err) {
-        console.error('Change role modal error:', err);
-        modal.body.innerHTML = errorStateHtml("Could not check this account's assignments.", null);
     }
 };
 
@@ -11128,7 +10983,6 @@ function personActionsHtml(p, kind) {
         ) +
         personIconBtn(`openResetPasswordModal(${id}, ${name})`, 'fa-key', 'Reset password', 'ct-purple') +
         personIconBtn(`resetStaffMfa(${id}, ${name})`, 'fa-user-shield', 'Reset two-factor sign-in', 'ct-sky') +
-        personIconBtn(`openChangeRoleModal(${id}, ${name}, ${r}, ${spec})`, 'fa-user-gear', 'Change role', 'ct-sky') +
         archive;
     return rowMenuHtml(buttons, role === 'lawyer' ? 'Lawyer actions' : 'Secretary actions');
 }
@@ -11331,72 +11185,6 @@ async function renderManageLawyersList() {
     }
 }
 
-async function renderSecretariesList() {
-    const listContainer = document.getElementById('manage-secretaries-list-inject');
-    const countEl = document.getElementById('manage-secretaries-count');
-    if (!listContainer) return;
-
-    if (globalRoleName !== 'admin') {
-        listContainer.innerHTML = '<p class="mc-empty">Only administrators can manage secretaries.</p>';
-        if (countEl) countEl.textContent = '';
-        return;
-    }
-
-    listContainer.innerHTML = skeletonRows(4);
-    try {
-        const { data: people, error } = await supabaseClient
-            .from('profiles')
-            .select(
-                'id, full_name, phone, specialization, avatar_url, status, archived_at, archived_by, restored_at, restored_by, roles!inner(name)'
-            )
-            .eq('roles.name', 'secretary')
-            .order('full_name', { ascending: true });
-        if (error) throw error;
-
-        window.__secretaries = {};
-        (people || []).forEach((p) => {
-            window.__secretaries[p.id] = p;
-        });
-
-        const names = await fetchProfileNameMap((people || []).flatMap((p) => [p.archived_by, p.restored_by]));
-
-        window.__people.secretaries = {
-            rows: people || [],
-            workload: {},
-            names: names,
-            empty: 'No secretaries yet. Use Add New User to create one.'
-        };
-        ensurePeopleControls('secretaries');
-        paintPeople('secretaries');
-    } catch (err) {
-        console.error('Error loading secretaries:', err);
-        if (countEl) countEl.textContent = '';
-        listContainer.innerHTML = errorStateHtml('Could not load secretaries.', 'renderSecretariesList');
-    }
-}
-
-window.toggleSecretaryStatus = async function (profileId) {
-    if (globalRoleName !== 'admin') return;
-    const p = (window.__secretaries || {})[profileId];
-    if (!p) return;
-    const next = p.status === 'inactive' ? 'active' : 'inactive';
-    if (
-        !(await confirmDialog({
-            title: next === 'inactive' ? 'Archive secretary' : 'Restore secretary',
-            confirmLabel: next === 'inactive' ? 'Archive' : 'Restore',
-            danger: next === 'inactive',
-            message: `${next === 'inactive' ? 'Archive' : 'Restore'} ${p.full_name}?`
-        }))
-    )
-        return;
-    const { error } = await supabaseClient.from('profiles').update({ status: next }).eq('id', profileId);
-    if (error) {
-        showToast('Could not update: ' + error.message, 'error');
-        return;
-    }
-    renderSecretariesList();
-};
-
 async function renderArchivedLawyersList() {
     const listContainer = document.getElementById('manage-archived-list-inject');
     const countEl = document.getElementById('manage-archived-count');
@@ -11480,8 +11268,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 if (targetId === 'manage-archived-lawyers') {
                     renderArchivedLawyersList();
-                } else if (targetId === 'manage-secretaries') {
-                    renderSecretariesList();
                 } else {
                     renderManageLawyersList();
                 }
@@ -11689,8 +11475,34 @@ function auditFriendlyDetails(text) {
     return fields ? `${m[1]} - ${fields}` : m[1];
 }
 
+function auditScrubTechnical(text) {
+    const uuidPattern = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+    const hasUuid = (s) => new RegExp(uuidPattern, 'i').test(s);
+    let t = String(text || '');
+    const dash = t.indexOf(' - ');
+    if (dash > -1) {
+        const head = t.slice(0, dash);
+        const segments = t
+            .slice(dash + 3)
+            .split(';')
+            .map((s) => s.trim())
+            .filter((s) => s && !hasUuid(s) && !/^[a-z ]+ id$/.test(s));
+        const dropDuplicate = (word) => (segments.includes('account ' + word) ? segments.filter((s) => s !== word) : segments);
+        const cleaned = dropDuplicate('restored').length < segments.length ? dropDuplicate('restored') : dropDuplicate('archived');
+        t = cleaned.length ? head + ' - ' + cleaned.join('; ') : head;
+    }
+    t = t
+        .replace(new RegExp(uuidPattern, 'gi'), '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/\s+([;,:])/g, '$1')
+        .replace(/:\s*$/, '')
+        .trim();
+    t = t.replace(/^(Added|Updated|Deleted) case lawyer$/, '$1 lawyer assignment on a case');
+    return t;
+}
+
 function auditPrettySummary(summary, table) {
-    const raw = auditFriendlyDetails(String(summary || ''));
+    const raw = auditScrubTechnical(auditFriendlyDetails(auditScrubTechnical(summary)));
     const key = String(table || '').toLowerCase();
     const m = raw.match(/^(Added|Updated|Deleted) ([a-z ]+): (.*?)(?: \(([a-z_ ,]+)\))?$/);
     if (!m || m[2] !== key.replace(/_/g, ' ')) return raw;
@@ -11704,7 +11516,7 @@ function auditPrettySummary(summary, table) {
               .map((f) => f.trim().replace(/_at$/, ' date').replace(/_/g, ' '))
               .join(', ')
         : '';
-    return `${m[1]} ${label}: ${m[3]}${fields ? ' - changed ' + fields : ''}`;
+    return auditScrubTechnical(`${m[1]} ${label}: ${m[3]}${fields ? ' - changed ' + fields : ''}`);
 }
 
 function paintAudits() {
@@ -12031,8 +11843,7 @@ function buildAuditExportRows(logs, names, term) {
                 details,
                 user,
                 table: log.table_name || '',
-                recordId: String(log.record_id || (log.new_data && log.new_data.original_int_id) || ''),
-                logId: log.id
+                recordId: String(log.record_id || (log.new_data && log.new_data.original_int_id) || '')
             };
         })
         .filter((r) => !term || `${r.details} ${r.user} ${r.entity} ${r.action}`.toLowerCase().includes(term));
@@ -12309,44 +12120,6 @@ async function exportAuditPdf(rows, meta) {
         }
     });
 
-    y = doc.lastAutoTable.finalY + 30;
-    if (y + 130 > H - 50) {
-        doc.addPage();
-        y = 70;
-    }
-    doc.setFont('times', 'bold');
-    doc.setFontSize(12);
-    doc.setTextColor(...NAVY);
-    doc.text('Certification', M, y);
-    doc.setDrawColor(...GOLD);
-    doc.setLineWidth(0.8);
-    doc.line(M, y + 5, M + 78, y + 5);
-    doc.setFont('times', 'normal');
-    doc.setFontSize(9.5);
-    doc.setTextColor(...INK);
-    const cert = doc.splitTextToSize(
-        'This report was generated from the JuriSync audit trail on the date stated above and reflects the records that match the filters shown. The generation of this report is itself recorded in the audit trail.',
-        W - M * 2
-    );
-    doc.text(cert, M, y + 22);
-
-    const sy = y + 22 + cert.length * 12 + 46;
-    doc.setDrawColor(...INK);
-    doc.setLineWidth(0.6);
-    const blocks = [
-        { x: M, label: 'Prepared by (signature over printed name)' },
-        { x: M + 300, label: 'Reviewed by (signature over printed name)' }
-    ];
-    blocks.forEach((b) => {
-        doc.line(b.x, sy, b.x + 230, sy);
-        doc.line(b.x + 250, sy, b.x + 340, sy);
-        doc.setFont('times', 'italic');
-        doc.setFontSize(8.5);
-        doc.setTextColor(...MUTED);
-        doc.text(b.label, b.x, sy + 11);
-        doc.text('Date', b.x + 250, sy + 11);
-    });
-
     const pages = doc.getNumberOfPages();
     for (let i = 1; i <= pages; i++) {
         doc.setPage(i);
@@ -12512,34 +12285,8 @@ async function exportAuditXlsx(rows, meta) {
         r += 1;
     });
 
-    r += 2;
-    sectionTitle(r, 'Certification');
-    r += 1;
-    putMerged(
-        sm,
-        r,
-        1,
-        SC,
-        'This report was generated from the JuriSync audit trail on the date stated above and reflects the records that match the filters shown. The generation of this report is itself recorded in the audit trail.',
-        { name: SANS, size: 10.5, color: { argb: INK } },
-        { vertical: 'top', horizontal: 'left', wrapText: true }
-    );
-    sm.getRow(r).height = 48;
-
-    r += 3;
-    ['Prepared by', 'Reviewed by'].forEach((label) => {
-        const ln = { bottom: { style: 'thin', color: { argb: INK } } };
-        sm.getCell(r, 1).value = '';
-        putMerged(sm, r, 1, 3, '', { name: SANS, size: 11 }, { vertical: 'bottom' }, null, ln);
-        putMerged(sm, r, 5, 5, '', { name: SANS, size: 11 }, { vertical: 'bottom' }, null, ln);
-        putMerged(sm, r + 1, 1, 3, `${label} (signature over printed name)`, { name: SANS, size: 9, italic: true, color: { argb: MUTED } }, { vertical: 'top', horizontal: 'left' });
-        putMerged(sm, r + 1, 5, 5, 'Date', { name: SANS, size: 9, italic: true, color: { argb: MUTED } }, { vertical: 'top', horizontal: 'left' });
-        sm.getRow(r).height = 34;
-        r += 3;
-    });
-
     const HEADER_ROW = 6;
-    const LAST_COL = 8;
+    const LAST_COL = 7;
     const ws = wb.addWorksheet('Audit Log', {
         views: [{ state: 'frozen', ySplit: HEADER_ROW, showGridLines: false }],
         pageSetup: {
@@ -12555,7 +12302,7 @@ async function exportAuditXlsx(rows, meta) {
             oddFooter: '&L&8JuriSync Law Firm Management - Confidential&C&8Audit Log Report&R&8Page &P of &N'
         }
     });
-    ws.columns = [{ width: 7 }, { width: 25 }, { width: 16 }, { width: 18 }, { width: 62 }, { width: 24 }, { width: 38 }, { width: 38 }];
+    ws.columns = [{ width: 7 }, { width: 25 }, { width: 16 }, { width: 18 }, { width: 62 }, { width: 24 }, { width: 38 }];
 
     putMerged(ws, 1, 1, LAST_COL, 'JURISYNC  |  LAW FIRM MANAGEMENT', { name: SERIF, size: 10, bold: true, color: { argb: GOLD } }, { vertical: 'middle', horizontal: 'left' });
     ws.getRow(1).height = 20;
@@ -12567,7 +12314,7 @@ async function exportAuditXlsx(rows, meta) {
     ws.getRow(4).height = 20;
     ws.getRow(5).height = 8;
 
-    const headers = ['No.', 'Date & Time', 'Action', 'Record Type', 'Details', 'Done By', 'Record ID', 'Log ID'];
+    const headers = ['No.', 'Date & Time', 'Action', 'Record Type', 'Details', 'Done By', 'Record ID'];
     const headRow = ws.getRow(HEADER_ROW);
     headers.forEach((text, i) => {
         const c = headRow.getCell(i + 1);
@@ -12582,7 +12329,7 @@ async function exportAuditXlsx(rows, meta) {
     rows.forEach((rec, i) => {
         const row = ws.getRow(HEADER_ROW + 1 + i);
         const when = auditLocalAsUtc(rec.iso);
-        const values = [i + 1, when || rec.when, rec.action, rec.entity, rec.details, rec.user, rec.recordId, String(rec.logId || '')];
+        const values = [i + 1, when || rec.when, rec.action, rec.entity, rec.details, rec.user, rec.recordId];
         values.forEach((v, idx) => {
             const c = row.getCell(idx + 1);
             c.value = v;
@@ -12593,9 +12340,7 @@ async function exportAuditXlsx(rows, meta) {
         });
         row.getCell(2).numFmt = 'mmm d, yyyy  h:mm AM/PM';
         row.getCell(3).font = { name: SANS, size: 10, bold: true, color: { argb: 'FF' + String(rec.color).replace('#', '').toUpperCase() } };
-        [7, 8].forEach((n) => {
-            row.getCell(n).font = { name: 'Consolas', size: 9, color: { argb: MUTED } };
-        });
+        row.getCell(7).font = { name: 'Consolas', size: 9, color: { argb: MUTED } };
     });
 
     ws.autoFilter = { from: { row: HEADER_ROW, column: 1 }, to: { row: HEADER_ROW + rows.length, column: LAST_COL } };
@@ -12612,7 +12357,7 @@ async function exportAuditXlsx(rows, meta) {
             });
         };
         placeLogo(sm, 4, 159, 54);
-        placeLogo(ws, 7, 271, 46);
+        placeLogo(ws, 6, 271, 46);
     }
 
     const buffer = await wb.xlsx.writeBuffer();
