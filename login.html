@@ -21,6 +21,14 @@
 
         <div id="login-message" class="login-message" role="alert"></div>
 
+        <div id="lock-alert" class="lock-alert" role="alert" aria-live="assertive">
+            <i class="fa-solid fa-lock"></i>
+            <div>
+                <strong>Account locked</strong>
+                <p>You used all 3 sign-in attempts. For your security, this account is locked. Try again in <span class="lock-alert-time">5:00</span>.</p>
+            </div>
+        </div>
+
         <form id="login-form" autocomplete="off">
             <div class="form-group">
                 <label>Email</label>
@@ -57,16 +65,6 @@
 
         const loginMessageEl = document.getElementById('login-message');
 
-        function formatLockWait(lockedUntil) {
-            const ms = new Date(lockedUntil).getTime() - Date.now();
-            const mins = Math.max(1, Math.ceil(ms / 60000));
-            return mins === 1 ? '1 minute' : mins + ' minutes';
-        }
-
-        function lockedText(lockedUntil) {
-            return 'Too many failed sign-in attempts. This account is locked. Try again in ' + formatLockWait(lockedUntil) + '.';
-        }
-
         async function getLoginLock(email) {
             try {
                 const { data, error } = await supabaseClient.rpc('get_login_lock', { p_email: email });
@@ -91,6 +89,53 @@
             loginMessageEl.textContent = text;
             loginMessageEl.className = 'login-message ' + (kind || 'error');
         }
+
+        const lockAlertEl = document.getElementById('lock-alert');
+        const lockTimeEl = lockAlertEl.querySelector('.lock-alert-time');
+        let lockTimer = null;
+
+        function formatCountdown(ms) {
+            const total = Math.max(0, Math.ceil(ms / 1000));
+            const m = Math.floor(total / 60);
+            const s = total % 60;
+            return m + ':' + (s < 10 ? '0' : '') + s;
+        }
+
+        function clearLockAlert() {
+            clearInterval(lockTimer);
+            lockAlertEl.classList.remove('show');
+        }
+
+        function showLockAlert(lockedUntil) {
+            clearInterval(lockTimer);
+            const end = new Date(lockedUntil).getTime();
+            const btn = document.querySelector('.btn-login');
+            loginMessageEl.className = 'login-message';
+            lockAlertEl.classList.add('show');
+            btn.disabled = true;
+            const tick = () => {
+                const left = end - Date.now();
+                if (left <= 0) {
+                    clearLockAlert();
+                    btn.disabled = false;
+                    showLoginMessage('The lock has ended. You can sign in again.', 'info');
+                    return;
+                }
+                lockTimeEl.textContent = formatCountdown(left);
+            };
+            tick();
+            lockTimer = setInterval(tick, 1000);
+        }
+
+        async function checkLockForEmail(email) {
+            if (!email || email.indexOf('@') < 1) return;
+            const lock = await getLoginLock(email);
+            if (lock) showLockAlert(lock);
+        }
+
+        document.getElementById('email').addEventListener('change', (e) => {
+            checkLockForEmail(e.target.value.trim());
+        });
 
         try {
             const notice = localStorage.getItem('jurisync-login-notice');
@@ -122,14 +167,15 @@
             const loginBtn = document.querySelector('.btn-login');
 
             loginMessageEl.className = 'login-message';
+            clearLockAlert();
             loginBtn.disabled = true;
             loginBtn.innerText = 'Signing In...';
 
             const existingLock = await getLoginLock(emailInput);
             if (existingLock) {
-                showLoginMessage(lockedText(existingLock), 'error');
-                loginBtn.disabled = false;
                 loginBtn.innerText = 'Sign In';
+                document.getElementById('password').value = '';
+                showLockAlert(existingLock);
                 return;
             }
 
@@ -140,17 +186,18 @@
 
             if (authError) {
                 const result = await recordLoginAttempt(emailInput, false);
+                document.getElementById('password').value = '';
+                loginBtn.innerText = 'Sign In';
                 if (result && result.locked) {
-                    showLoginMessage(lockedText(result.locked_until), 'error');
+                    showLockAlert(result.locked_until);
+                    return;
                 } else if (result && typeof result.attempts_left === 'number' && result.attempts_left <= 2) {
                     const left = result.attempts_left;
                     showLoginMessage('Login failed: ' + authError.message + ' You have ' + left + (left === 1 ? ' attempt' : ' attempts') + ' left before this account is locked.', 'error');
                 } else {
                     showLoginMessage('Login failed: ' + authError.message, 'error');
                 }
-                document.getElementById('password').value = '';
                 loginBtn.disabled = false;
-                loginBtn.innerText = 'Sign In';
                 return;
             }
 

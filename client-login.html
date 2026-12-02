@@ -93,6 +93,13 @@
         <h2>JuriSync Client Portal</h2>
 
         <form id="step-signin" autocomplete="on">
+            <div id="lock-alert" class="lock-alert" role="alert" aria-live="assertive">
+                <i class="fa-solid fa-lock"></i>
+                <div>
+                    <strong>Account locked</strong>
+                    <p>You used all 3 sign-in attempts. For your security, this account is locked. Try again in <span class="lock-alert-time">5:00</span>.</p>
+                </div>
+            </div>
             <div class="form-group">
                 <label for="signin-email">Email</label>
                 <input type="email" id="signin-email" placeholder="you@example.com" required autocomplete="username">
@@ -209,6 +216,7 @@
 
         const PORTAL_URL = 'client-portal.html';
         const RESET_COOLDOWN_SECONDS = 60;
+        const MFA_IDLE_LIMIT_MS = 3 * 60 * 1000;
         const FLOW_KEY = 'jurisync-client-flow';
         const COMMON_WORDS = ['password', 'qwerty', '123456', '12345678', 'letmein', 'welcome', 'iloveyou', 'admin', 'jurisync', 'abc123'];
 
@@ -231,6 +239,7 @@
         let mfaFactorId = null;
         let currentEmail = '';
         let resetTimer = null;
+        let mfaIdleTimer = null;
 
         function readStoredFlow() {
             try { return sessionStorage.getItem(FLOW_KEY); } catch (e) { return null; }
@@ -241,16 +250,6 @@
                 if (value) sessionStorage.setItem(FLOW_KEY, value);
                 else sessionStorage.removeItem(FLOW_KEY);
             } catch (e) {}
-        }
-
-        function lockWaitText(lockedUntil) {
-            const ms = new Date(lockedUntil).getTime() - Date.now();
-            const mins = Math.max(1, Math.ceil(ms / 60000));
-            return mins === 1 ? '1 minute' : mins + ' minutes';
-        }
-
-        function lockedText(lockedUntil) {
-            return 'Too many failed sign-in attempts. This account is locked. Try again in ' + lockWaitText(lockedUntil) + '.';
         }
 
         async function getLoginLock(email) {
@@ -273,8 +272,41 @@
             }
         }
 
+        async function recordMfaAttempt(success) {
+            try {
+                const { data, error } = await supabaseClient.rpc('record_mfa_attempt', { p_success: success });
+                if (error) return null;
+                return data;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        async function getMfaLock() {
+            try {
+                const { data, error } = await supabaseClient.rpc('get_mfa_lock');
+                if (error) return null;
+                return data || null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function mfaFailureText(result) {
+            const base = 'That code is not correct or has expired.';
+            if (result && typeof result.attempts_left === 'number') {
+                const left = result.attempts_left;
+                return base + ' You have ' + left + (left === 1 ? ' attempt' : ' attempts') + ' left before you are signed out and locked for 5 minutes.';
+            }
+            return base + ' Check your app and try again.';
+        }
+
+        async function lockOutOfMfa(lockedUntil) {
+            await resetToSignIn('');
+            showLockAlert(lockedUntil);
+        }
+
         function failureText(result) {
-            if (result && result.locked) return lockedText(result.locked_until);
             const base = 'Incorrect email or password.';
             if (result && typeof result.attempts_left === 'number' && result.attempts_left <= 2) {
                 const left = result.attempts_left;
@@ -286,6 +318,8 @@
         function showStep(name) {
             Object.keys(steps).forEach((key) => steps[key].classList.toggle('cl-hidden', key !== name));
             $('client-login-subtitle').textContent = subtitles[name];
+            if (name === 'mfa') armMfaIdle();
+            else clearMfaIdle();
         }
 
         function setMsg(id, text, kind) {
@@ -293,6 +327,62 @@
             el.textContent = text || '';
             el.className = 'cl-msg ' + (kind || 'info');
         }
+
+        const lockAlertEl = document.getElementById('lock-alert');
+        const lockTimeEl = lockAlertEl.querySelector('.lock-alert-time');
+        let lockTimer = null;
+
+        function formatCountdown(ms) {
+            const total = Math.max(0, Math.ceil(ms / 1000));
+            const m = Math.floor(total / 60);
+            const s = total % 60;
+            return m + ':' + (s < 10 ? '0' : '') + s;
+        }
+
+        function clearLockAlert() {
+            clearInterval(lockTimer);
+            lockAlertEl.classList.remove('show');
+        }
+
+        function showLockAlert(lockedUntil) {
+            clearInterval(lockTimer);
+            const end = new Date(lockedUntil).getTime();
+            const btn = $('signin-btn');
+            setMsg('signin-msg', '', 'info');
+            lockAlertEl.classList.add('show');
+            btn.disabled = true;
+            const tick = () => {
+                const left = end - Date.now();
+                if (left <= 0) {
+                    clearLockAlert();
+                    btn.disabled = false;
+                    setMsg('signin-msg', 'The lock has ended. You can sign in again.', 'info');
+                    return;
+                }
+                lockTimeEl.textContent = formatCountdown(left);
+            };
+            tick();
+            lockTimer = setInterval(tick, 1000);
+        }
+
+        async function checkLockForEmail(email) {
+            if (!email || email.indexOf('@') < 1) return;
+            const lock = await getLoginLock(email);
+            if (lock) showLockAlert(lock);
+        }
+
+        function failSignIn(result) {
+            $('signin-password').value = '';
+            if (result && result.locked) {
+                showLockAlert(result.locked_until);
+                return;
+            }
+            setMsg('signin-msg', failureText(result), 'error');
+        }
+
+        $('signin-email').addEventListener('change', (e) => {
+            checkLockForEmail(e.target.value.trim());
+        });
 
         function loginUrl() {
             return window.location.origin + window.location.pathname;
@@ -379,12 +469,19 @@
                 return;
             }
             writeStoredFlow(null);
+            clearMfaIdle();
             goPortal();
         }
 
         async function startMfa() {
             setMsg('mfa-msg', '', 'info');
             $('mfa-code').value = '';
+
+            const existingMfaLock = await getMfaLock();
+            if (existingMfaLock) {
+                await lockOutOfMfa(existingMfaLock);
+                return;
+            }
 
             const { data: aal } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
             if (aal && aal.currentLevel === 'aal2') {
@@ -458,6 +555,50 @@
             showStep('signin');
         }
 
+        let mfaIdleDeadline = 0;
+        let mfaIdleFiring = false;
+
+        function clearMfaIdle() {
+            clearInterval(mfaIdleTimer);
+            mfaIdleTimer = null;
+            mfaIdleDeadline = 0;
+        }
+
+        async function expireMfaIdle() {
+            if (mfaIdleFiring) return;
+            mfaIdleFiring = true;
+            clearMfaIdle();
+            try {
+                localStorage.setItem('jurisync-client-login-notice', 'You were signed out after 3 minutes without entering your code. Please sign in again.');
+            } catch (e) {}
+            writeStoredFlow(null);
+            try {
+                await Promise.race([
+                    supabaseClient.auth.signOut(),
+                    new Promise((resolve) => setTimeout(resolve, 1500))
+                ]);
+            } catch (e) {}
+            window.location.replace('client-login.html');
+        }
+
+        function checkMfaIdle() {
+            if (mfaIdleDeadline && Date.now() >= mfaIdleDeadline) expireMfaIdle();
+        }
+
+        function armMfaIdle() {
+            mfaIdleDeadline = Date.now() + MFA_IDLE_LIMIT_MS;
+            if (!mfaIdleTimer) mfaIdleTimer = setInterval(checkMfaIdle, 1000);
+        }
+
+        ['keydown', 'input', 'click', 'mousemove', 'pointerdown', 'touchstart', 'scroll'].forEach((evt) => {
+            document.addEventListener(evt, () => {
+                if (mfaIdleDeadline && !mfaIdleFiring) mfaIdleDeadline = Date.now() + MFA_IDLE_LIMIT_MS;
+            }, { passive: true });
+        });
+
+        document.addEventListener('visibilitychange', checkMfaIdle);
+        window.addEventListener('focus', checkMfaIdle);
+
         steps.signin.addEventListener('submit', async (e) => {
             e.preventDefault();
             const email = $('signin-email').value.trim();
@@ -466,13 +607,13 @@
             btn.disabled = true;
             btn.innerText = 'Signing in...';
             setMsg('signin-msg', '', 'info');
+            clearLockAlert();
 
             const existingLock = await getLoginLock(email);
             if (existingLock) {
-                btn.disabled = false;
                 btn.innerText = 'Sign In';
-                setMsg('signin-msg', lockedText(existingLock), 'error');
                 $('signin-password').value = '';
+                showLockAlert(existingLock);
                 return;
             }
 
@@ -487,8 +628,7 @@
                     return;
                 }
                 const failed = await recordLoginAttempt(email, false);
-                setMsg('signin-msg', failureText(failed), 'error');
-                $('signin-password').value = '';
+                failSignIn(failed);
                 return;
             }
 
@@ -496,8 +636,7 @@
             if (!meta.portal_client) {
                 await supabaseClient.auth.signOut();
                 const failed = await recordLoginAttempt(email, false);
-                setMsg('signin-msg', failureText(failed), 'error');
-                $('signin-password').value = '';
+                failSignIn(failed);
                 return;
             }
 
@@ -614,11 +753,17 @@
             btn.innerText = 'Verify';
 
             if (error) {
-                setMsg('mfa-msg', 'That code is not correct or has expired. Check your app and try again.', 'error');
                 $('mfa-code').value = '';
+                const result = await recordMfaAttempt(false);
+                if (result && result.locked) {
+                    await lockOutOfMfa(result.locked_until);
+                    return;
+                }
+                setMsg('mfa-msg', mfaFailureText(result), 'error');
                 return;
             }
 
+            await recordMfaAttempt(true);
             afterMfaSuccess();
         });
 

@@ -628,7 +628,7 @@
             }
         });
 
-        const IDLE_LIMIT_MS = 30 * 60 * 1000;
+        const IDLE_LIMIT_MS = 15 * 60 * 1000;
         const IDLE_KEY = 'jurisync-client-last-activity';
 
         function readLastActivity() {
@@ -645,7 +645,7 @@
             await supabaseClient.auth.signOut();
             try {
                 localStorage.removeItem(IDLE_KEY);
-                localStorage.setItem('jurisync-client-login-notice', 'You were signed out after 30 minutes of inactivity.');
+                localStorage.setItem('jurisync-client-login-notice', 'You were signed out after 15 minutes of inactivity.');
             } catch (e) {}
             window.location.href = 'client-login.html';
         }
@@ -662,7 +662,7 @@
             touch();
 
             const check = () => { if (idleExpired()) signOutForInactivity(); };
-            setInterval(check, 30000);
+            setInterval(check, 10000);
             document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
         }
 

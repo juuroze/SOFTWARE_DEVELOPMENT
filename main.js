@@ -611,6 +611,53 @@ const monthNames = [
 ];
 
 const MFA_REQUIRED_ROLES = ['admin', 'lawyer', 'secretary'];
+const MFA_IDLE_LIMIT_MS = 3 * 60 * 1000;
+const MFA_LOCK_NOTICE = 'You entered 3 incorrect two-factor codes. For your security, this account is locked for 5 minutes.';
+const MFA_IDLE_NOTICE = 'You were signed out after 3 minutes without entering your two-factor code. Please sign in again.';
+
+async function recordMfaAttempt(success) {
+    try {
+        const { data, error } = await supabaseClient.rpc('record_mfa_attempt', { p_success: success });
+        if (error) return null;
+        return data;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function getMfaLock() {
+    try {
+        const { data, error } = await supabaseClient.rpc('get_mfa_lock');
+        if (error) return null;
+        return data || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function leaveMfaToLogin(notice) {
+    try { localStorage.setItem('jurisync-login-notice', notice); } catch (e) {}
+    try {
+        await Promise.race([
+            supabaseClient.auth.signOut(),
+            new Promise((resolve) => setTimeout(resolve, 1500))
+        ]);
+    } catch (e) {}
+    window.location.replace('login.html');
+}
+
+async function handleMfaFailure(errEl) {
+    const result = await recordMfaAttempt(false);
+    if (result && result.locked) {
+        await leaveMfaToLogin(MFA_LOCK_NOTICE);
+        return true;
+    }
+    const left = result && typeof result.attempts_left === 'number' ? result.attempts_left : null;
+    errEl.textContent = left === null
+        ? 'That code is not correct or has expired.'
+        : 'That code is not correct or has expired. You have ' + left + (left === 1 ? ' attempt' : ' attempts') + ' left before you are signed out and locked for 5 minutes.';
+    return false;
+}
 
 function showMfaOverlay(innerHtml) {
     const overlay = document.createElement('div');
@@ -618,6 +665,32 @@ function showMfaOverlay(innerHtml) {
     overlay.style.zIndex = '10001';
     overlay.style.background = '#101b2d';
     overlay.innerHTML = `<div style="width: 90%; max-width: 420px; padding: 25px 30px; background: #ffffff; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.2); max-height: 92vh; overflow-y: auto;">${innerHtml}</div>`;
+    let idleTimer = null;
+    let deadline = Date.now() + MFA_IDLE_LIMIT_MS;
+    let fired = false;
+    const bump = () => {
+        if (!fired) deadline = Date.now() + MFA_IDLE_LIMIT_MS;
+    };
+    const check = () => {
+        if (!fired && Date.now() >= deadline) {
+            fired = true;
+            clearInterval(idleTimer);
+            leaveMfaToLogin(MFA_IDLE_NOTICE);
+        }
+    };
+    const activityEvents = ['keydown', 'input', 'click', 'mousemove', 'pointerdown', 'touchstart', 'scroll'];
+    activityEvents.forEach((evt) => document.addEventListener(evt, bump, { passive: true }));
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    idleTimer = setInterval(check, 1000);
+    const originalRemove = overlay.remove.bind(overlay);
+    overlay.remove = () => {
+        clearInterval(idleTimer);
+        activityEvents.forEach((evt) => document.removeEventListener(evt, bump));
+        document.removeEventListener('visibilitychange', check);
+        window.removeEventListener('focus', check);
+        originalRemove();
+    };
     document.body.appendChild(overlay);
     return overlay;
 }
@@ -686,11 +759,12 @@ async function promptMfaEnroll() {
                 code: code
             });
             if (verifyError) {
-                errEl.textContent = verifyError.message;
+                if (await handleMfaFailure(errEl)) return;
                 submitBtn.disabled = false;
                 submitBtn.textContent = 'Verify and enable';
                 return;
             }
+            await recordMfaAttempt(true);
             overlay.remove();
             resolve();
         });
@@ -739,12 +813,13 @@ async function promptMfaVerify() {
                 code: code
             });
             if (verifyError) {
-                errEl.textContent = verifyError.message;
                 input.value = '';
+                if (await handleMfaFailure(errEl)) return;
                 submitBtn.disabled = false;
                 submitBtn.textContent = 'Verify';
                 return;
             }
+            await recordMfaAttempt(true);
             overlay.remove();
             resolve();
         });
@@ -757,6 +832,11 @@ async function enforceMfaIfRequired() {
 
     const { data: aal, error } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
     if (error || !aal || aal.currentLevel === 'aal2') return;
+
+    if (await getMfaLock()) {
+        await leaveMfaToLogin(MFA_LOCK_NOTICE);
+        return new Promise(() => {});
+    }
 
     if (aal.nextLevel === 'aal2') {
         await promptMfaVerify();
@@ -1336,6 +1416,7 @@ async function populateEmailTemplateSelect() {
     const select = document.getElementById('case-email-template');
     if (!select) return;
     select.innerHTML = '<option value="">Use an email template</option>';
+    select.dataset.prev = '';
     try {
         const list = await loadTemplates(false);
         list.filter((t) => t.kind === 'email').forEach((t) => {
@@ -1361,14 +1442,14 @@ function applyEmailTemplateFromSelect() {
         (subjectInput.value.trim() || bodyInput.value.trim()) &&
         !confirm('Replace the current subject and message with this template?')
     ) {
-        select.value = '';
+        select.value = select.dataset.prev || '';
         return;
     }
+    select.dataset.prev = select.value;
     const ctx = buildTemplateContext(modal.getAttribute('data-active-case-id'));
     subjectInput.value = applyTemplate(tpl.subject || tpl.name, ctx);
     bodyInput.value = applyTemplate(tpl.body, ctx);
     bodyInput.rows = Math.min(12, Math.max(4, bodyInput.value.split('\n').length));
-    select.value = '';
     const open = countPlaceholders(subjectInput.value + '\n' + bodyInput.value);
     if (open > 0) {
         showToast(
@@ -2696,11 +2777,11 @@ function pad2(n) {
     return String(n).padStart(2, '0');
 }
 
-async function findRescheduleConflict(ev, startISO, endISO, dateVal) {
+async function findRescheduleConflict(ev, startISO, endISO, dateVal, isAllDay) {
     const duration = new Date(endISO) - new Date(startISO);
     const start = new Date(startISO);
-    const rangeStart = new Date(start.getTime() - duration + 1000).toISOString();
-    const rangeEnd = new Date(start.getTime() + duration - 1000).toISOString();
+    const rangeStart = isAllDay ? start.toISOString() : new Date(start.getTime() - duration + 1000).toISOString();
+    const rangeEnd = isAllDay ? new Date(endISO).toISOString() : new Date(start.getTime() + duration - 1000).toISOString();
 
     if (!ev.is_general && ev.assigned_to) {
         const { data, error } = await supabaseClient
@@ -2773,8 +2854,11 @@ async function openRescheduleModal(eventId) {
 
     let oldEndHtml = '';
     let oldEndTimeHtml = '';
+    let wasAllDay = false;
     if (ev.end_date) {
         const oldEnd = new Date(ev.end_date);
+        wasAllDay =
+            oldStart.getHours() === 0 && oldStart.getMinutes() === 0 && oldEnd.getHours() === 23 && oldEnd.getMinutes() === 59;
         oldEndHtml = `value="${toLocalDateKey(oldEnd)}"`;
         oldEndTimeHtml = `value="${pad2(oldEnd.getHours())}:${pad2(oldEnd.getMinutes())}"`;
     }
@@ -2817,6 +2901,10 @@ async function openRescheduleModal(eventId) {
                     <div class="rs-body">
                         <section class="rs-section">
                             <div class="rs-section-title"><i class="fa-regular fa-calendar"></i> Schedule</div>
+                            <label class="ev-allday" for="rs-all-day">
+                                <input type="checkbox" id="rs-all-day">
+                                <span>All-day event <small>Runs from 12:00 AM to 11:59 PM.</small></span>
+                            </label>
                             <div class="mc-row">
                                 <div class="mc-field">
                                     <label for="rs-date">New date</label>
@@ -2982,6 +3070,36 @@ async function openRescheduleModal(eventId) {
         }
     });
 
+    const rsAllDay = overlay.querySelector('#rs-all-day');
+    const rsTime = overlay.querySelector('#rs-time');
+    const rsEndTime = overlay.querySelector('#rs-end-time');
+    const rsNote = overlay.querySelector('.rs-note');
+    let rsPrevTimes = null;
+    const applyRsAllDay = (on) => {
+        if (on) {
+            if (!rsTime.disabled) rsPrevTimes = { start: rsTime.value, end: rsEndTime.value };
+            rsTime.value = '00:00';
+            rsEndTime.value = '23:59';
+        } else if (rsTime.disabled) {
+            rsTime.value = rsPrevTimes ? rsPrevTimes.start : '';
+            rsEndTime.value = rsPrevTimes ? rsPrevTimes.end : '';
+            rsPrevTimes = null;
+        }
+        rsTime.disabled = !!on;
+        rsEndTime.disabled = !!on;
+        if (rsNote) {
+            rsNote.innerHTML = on
+                ? '<i class="fa-solid fa-circle-info"></i> All-day events run from 12:00 AM to 11:59 PM. Set an end date to span several days.'
+                : '<i class="fa-solid fa-circle-info"></i> Clear the end date/time to keep the default 1-hour duration.';
+        }
+    };
+    if (wasAllDay) {
+        rsPrevTimes = { start: '09:00', end: '' };
+        rsAllDay.checked = true;
+        applyRsAllDay(true);
+    }
+    rsAllDay.addEventListener('change', () => applyRsAllDay(rsAllDay.checked));
+
     const rsLoc = overlay.querySelector('#rs-location');
     const rsLocCustom = overlay.querySelector('#rs-location-custom');
     rsLoc.addEventListener('change', () => {
@@ -2999,9 +3117,10 @@ async function openRescheduleModal(eventId) {
         e.preventDefault();
         const val = (id) => (overlay.querySelector('#' + id)?.value || '').trim();
         const dateVal = val('rs-date');
-        const timeVal = val('rs-time');
+        const isAllDay = !!rsAllDay.checked;
+        const timeVal = isAllDay ? '00:00' : val('rs-time');
         const endDateVal = val('rs-end-date');
-        const endTimeVal = val('rs-end-time');
+        const endTimeVal = isAllDay ? '23:59' : val('rs-end-time');
 
         const locationSelectVal = val('rs-location');
         let locationVal = locationSelectVal;
@@ -3054,7 +3173,7 @@ async function openRescheduleModal(eventId) {
         submitBtn.disabled = true;
         submitBtn.textContent = 'Checking...';
         try {
-            const conflict = await findRescheduleConflict(testConflictEv, startISO, endISO, dateVal);
+            const conflict = await findRescheduleConflict(testConflictEv, startISO, endISO, dateVal, isAllDay);
             if (conflict) {
                 showToast('Cannot reschedule: ' + conflict, 'warning', { duration: 10000 });
                 return;
@@ -5727,6 +5846,72 @@ function setupNotificationFilters() {
     });
 }
 
+const NOTIF_GLOW_MS = 3600;
+window.__pendingGlow = null;
+
+function setPendingGlow(kind, id) {
+    window.__pendingGlow = { kind: kind, id: String(id), at: Date.now(), glowed: false, filtersCleared: false };
+}
+
+function clearPendingGlow() {
+    window.__pendingGlow = null;
+}
+
+function pendingGlowFor(kind) {
+    const p = window.__pendingGlow;
+    if (!p || p.kind !== kind) return null;
+    if (Date.now() - p.at > 15000) {
+        window.__pendingGlow = null;
+        return null;
+    }
+    return p;
+}
+
+function pagerJumpToPending(kind, key, items) {
+    const p = pendingGlowFor(kind);
+    if (!p || p.glowed) return;
+    const idx = items.findIndex((x) => String(x.id) === p.id);
+    if (idx < 0) return;
+    const st = pagerGet(key);
+    st.page = Math.floor(idx / st.size) + 1;
+}
+
+function applyPendingGlow(kind, containerId) {
+    const p = pendingGlowFor(kind);
+    if (!p) return false;
+    const root = document.getElementById(containerId);
+    const row = root && root.querySelector(`[data-glow-id="${CSS.escape(p.id)}"]`);
+    if (!row) return false;
+
+    const firstTime = !p.glowed;
+    if (firstTime) {
+        p.glowed = true;
+        p.glowStart = Date.now();
+        setTimeout(() => {
+            if (window.__pendingGlow === p) window.__pendingGlow = null;
+        }, NOTIF_GLOW_MS + 100);
+    }
+    const elapsed = Date.now() - p.glowStart;
+    if (elapsed >= NOTIF_GLOW_MS) return true;
+
+    row.style.setProperty('--glow-delay', `-${elapsed}ms`);
+    row.classList.add('nt-glow');
+    setTimeout(() => row.classList.remove('nt-glow'), NOTIF_GLOW_MS - elapsed);
+    if (firstTime) {
+        requestAnimationFrame(() => row.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    }
+    return true;
+}
+
+const NOTIF_TYPE_LINK_FALLBACK = {
+    client_pending: 'client',
+    client_approved: 'client',
+    client_rejected: 'client',
+    client_assigned: 'client',
+    case_assigned: 'case'
+};
+
+
 window.openNotification = async function (id) {
     const n = (window.__notifications || []).find((x) => x.id === id);
     if (!n) return;
@@ -5739,10 +5924,18 @@ window.openNotification = async function (id) {
         n.is_read = true;
     }
 
-    if (n.link_type === 'event' && n.link_id) {
+    const linkType = String(n.link_type || NOTIF_TYPE_LINK_FALLBACK[n.type] || '').toLowerCase();
+
+    if (linkType === 'event' && n.link_id) {
         window.openEventDetails(n.link_id);
-    } else if (n.link_type === 'appointment' && n.link_id) {
+    } else if (linkType === 'appointment' && n.link_id) {
         window.focusAppointmentRequest(n.link_id);
+    } else if (linkType === 'client' && n.link_id) {
+        await openClientFromNotification(n.link_id);
+    } else if (isEmailNotification(n)) {
+        openEmailQueueFromNotification(n.link_id);
+    } else if (linkType === 'case' && n.link_id) {
+        await openCaseFromNotification(n.link_id);
     } else {
         const target = { client: 'clients-view', case: 'cases-view', document: 'documents-view' }[n.link_type];
         const nav = target ? document.querySelector(`.nav-links li[data-target="${target}"]`) : null;
@@ -5750,6 +5943,50 @@ window.openNotification = async function (id) {
     }
     renderNotificationsList();
 };
+
+function isEmailNotification(n) {
+    const linkType = String(n.link_type || '').toLowerCase();
+    const type = String(n.type || '').toLowerCase();
+    return (
+        ['email', 'email_queue', 'case_update', 'case_message'].includes(linkType) ||
+        type.startsWith('email') ||
+        type === 'case_update' ||
+        type === 'case_message'
+    );
+}
+
+function openEmailQueueFromNotification(emailId) {
+    if (emailId) setPendingGlow('email', emailId);
+    const nav = document.querySelector('.nav-links li[data-target="notifications-view"]');
+    const view = document.getElementById('notifications-view');
+    if (nav && (!view || view.classList.contains('hidden'))) nav.click();
+    const tab = document.querySelector('.notif-tab-btn[data-notiftab="notif-email"]');
+    if (tab) tab.click();
+    renderEmailQueueList();
+}
+
+async function openCaseFromNotification(caseId) {
+    setPendingGlow('case', caseId);
+    const nav = document.querySelector('.nav-links li[data-target="cases-view"]');
+    if (nav) nav.click();
+    await renderCasesTabView();
+    if (!(window.__casesRegistry || {})[caseId]) {
+        clearPendingGlow();
+        showToast('This case could not be found. It may have been closed, removed or reassigned.', 'info');
+    }
+}
+
+async function openClientFromNotification(clientId) {
+    setPendingGlow('client', clientId);
+    const nav = document.querySelector('.nav-links li[data-target="clients-view"]');
+    if (nav) nav.click();
+    await renderClientsView();
+    const found = (window.__clientsDirectory || []).some((c) => String(c.id) === String(clientId));
+    if (!found) {
+        clearPendingGlow();
+        showToast('This client could not be found. It may have been removed or is not assigned to you.', 'info');
+    }
+}
 
 async function renderEmailQueueList() {
     const list = document.getElementById('email-queue-list-inject');
@@ -5789,7 +6026,7 @@ async function renderEmailQueueList() {
         list.innerHTML = emails
             .map(
                 (m) => `
-                <div class="nt-entry nt-email${m.status === 'failed' ? ' is-failed' : ''}">
+                <div class="nt-entry nt-email${m.status === 'failed' ? ' is-failed' : ''}" data-glow-id="${escapeHtml(String(m.id))}">
                     <span class="nt-icon" style="--c:${m.status === 'failed' ? '#c23a3a' : '#64748b'};"><i class="fa-regular fa-envelope" aria-hidden="true"></i></span>
                     <div class="nt-body">
                         <div class="nt-top">
@@ -5806,6 +6043,7 @@ async function renderEmailQueueList() {
                 </div>`
             )
             .join('');
+        applyPendingGlow('email', 'email-queue-list-inject');
     } catch (error) {
         console.error('Error rendering email queue:', error);
         list.innerHTML = errorStateHtml('Could not load the email queue.', 'renderEmailQueueList');
@@ -6106,7 +6344,6 @@ function handleEventCaseSelectChange() {
     info.innerHTML = `
             <div><strong>Client:</strong> ${escapeHtml(c.clients?.client_name || 'No client')}</div>
             ${c.court_case_no || c.court_branch ? `<div><strong>Court:</strong> ${escapeHtml([c.court_case_no, c.court_branch].filter(Boolean).join(' • '))}</div>` : ''}
-            ${c.defendant_name || c.defendant_counsel ? `<div><strong>Defendant:</strong> ${escapeHtml([c.defendant_name, c.defendant_counsel ? 'Lawyer: ' + c.defendant_counsel : ''].filter(Boolean).join(' • '))}</div>` : ''}
             ${c.case_stage ? `<div><strong>Stage:</strong> ${escapeHtml(c.case_stage)}</div>` : ''}
             <div><strong>Type:</strong> ${escapeHtml(c.case_type || 'General')} • <strong>Filed:</strong> ${formatDate(c.date_filed || new Date().toISOString())}</div>
             ${c.case_description ? `<div><strong>Details:</strong> ${escapeHtml(c.case_description)}</div>` : ''}
@@ -7099,7 +7336,7 @@ function paintCasesList() {
         if (fStage !== 'all' && c.case_stage !== fStage) return false;
         if (term) {
             const lawyers = (c.case_lawyers || []).map((r) => r.profiles && r.profiles.full_name);
-            const haystack = [c.title, c.case_number, c.court_branch, c.defendant_name, c.defendant_counsel, c.clients && c.clients.client_name, ...lawyers]
+            const haystack = [c.title, c.case_number, c.court_branch, c.clients && c.clients.client_name, ...lawyers]
                 .filter(Boolean)
                 .join(' ')
                 .toLowerCase();
@@ -7107,6 +7344,26 @@ function paintCasesList() {
         }
         return true;
     });
+
+    const pgCase = pendingGlowFor('case');
+    if (
+        pgCase &&
+        !pgCase.glowed &&
+        !pgCase.filtersCleared &&
+        all.some((c) => String(c.id) === pgCase.id) &&
+        !cases.some((c) => String(c.id) === pgCase.id)
+    ) {
+        pgCase.filtersCleared = true;
+        ['cases-search', 'cases-date-from', 'cases-date-to'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        ['cases-filter-status', 'cases-filter-type', 'cases-filter-party', 'cases-filter-stage'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.value = 'all';
+        });
+        return paintCasesList();
+    }
 
     if (countEl) countEl.textContent = filtersOn ? `${cases.length} of ${all.length} cases` : `Total: ${all.length}`;
     window.__casesFiltered = cases;
@@ -7147,11 +7404,10 @@ function paintCasesList() {
     const canEditCase = globalRoleName === 'admin' || globalRoleName === 'lawyer';
 
     pagerBind('cases', paintCasesList, 'cases-list-inject');
-    const pageInfo = pagerSlice(
-        'cases',
-        cases,
-        JSON.stringify([from, to, term, fStatus, fType, fParty, fStage, sort.key, sort.dir])
-    );
+    const casesPagerSig = JSON.stringify([from, to, term, fStatus, fType, fParty, fStage, sort.key, sort.dir]);
+    pagerSlice('cases', cases, casesPagerSig);
+    pagerJumpToPending('case', 'cases', cases);
+    const pageInfo = pagerSlice('cases', cases, casesPagerSig);
 
     const rows = pageInfo.rows
         .map((c) => {
@@ -7194,7 +7450,7 @@ function paintCasesList() {
             );
 
             return `
-                <tr>
+                <tr data-glow-id="${escapeHtml(String(c.id))}">
                     <td class="ct-name">
                         ${escapeHtml(c.title)}
                         <div class="ct-sub">${c.case_number ? '#' + escapeHtml(c.case_number) : ''}${c.court_branch ? (c.case_number ? ' • ' : '') + escapeHtml(c.court_branch) : ''}</div>
@@ -7229,6 +7485,8 @@ function paintCasesList() {
                 </table>
             </div>
             ${pagerHtml('cases', pageInfo, cases.length === 1 ? 'case' : 'cases')}`;
+
+    applyPendingGlow('case', 'cases-list-inject');
 }
 
 function setupCasesTabControls() {
@@ -7550,6 +7808,19 @@ function paintClientsDirectory() {
         return haystack.includes(term);
     });
 
+    const pgClient = pendingGlowFor('client');
+    if (pgClient && !pgClient.glowed && !pgClient.filtersCleared) {
+        const target = all.find((c) => String(c.id) === pgClient.id);
+        if (target && !clients.some((c) => String(c.id) === pgClient.id)) {
+            pgClient.filtersCleared = true;
+            const searchEl = document.getElementById('clients-search');
+            if (searchEl) searchEl.value = '';
+            const filterEl = document.getElementById('clients-status-filter');
+            if (filterEl) filterEl.value = target.archived_at ? 'archived' : 'all';
+            return paintClientsDirectory();
+        }
+    }
+
     const pending = live.filter((c) => c.approval_status === 'pending').length;
     if (countEl) {
         if (statusFilter === 'archived') {
@@ -7598,7 +7869,10 @@ function paintClientsDirectory() {
     const hasMainSlot = isAdminUser();
 
     pagerBind('clients', paintClientsDirectory, 'clients-list-inject');
-    const pageInfo = pagerSlice('clients', clients, JSON.stringify([term, statusFilter, sort.key, sort.dir]));
+    const clientsPagerSig = JSON.stringify([term, statusFilter, sort.key, sort.dir]);
+    pagerSlice('clients', clients, clientsPagerSig);
+    pagerJumpToPending('client', 'clients', clients);
+    const pageInfo = pagerSlice('clients', clients, clientsPagerSig);
 
     const rows = pageInfo.rows
         .map((c) => {
@@ -7665,7 +7939,7 @@ function paintClientsDirectory() {
             actions.push(rowMenuHtml(menuButtons.join(''), 'Client actions'));
 
             return `
-                <tr>
+                <tr data-glow-id="${escapeHtml(String(c.id))}">
                     <td class="ct-name">
                         <div class="ct-person">
                             <span class="ct-avatar ${avatarTone}">${escapeHtml(clientInitials)}</span>
@@ -7701,6 +7975,8 @@ function paintClientsDirectory() {
                 </table>
             </div>
             ${pagerHtml('clients', pageInfo, clients.length === 1 ? 'client' : 'clients')}`;
+
+    applyPendingGlow('client', 'clients-list-inject');
 }
 
 function openClientViewModal(client) {
@@ -7917,8 +8193,6 @@ function setTeamModalLocked(locked) {
     if (typeof teamModalState.syncCo === 'function') teamModalState.syncCo();
 }
 
-const TEAM_MAX_LAWYERS = 2;
-
 async function openTeamModal(kind, id, { approve = false } = {}) {
     if (!isAdminUser()) return;
     const modal = document.getElementById('team-modal');
@@ -7978,12 +8252,10 @@ async function openTeamModal(kind, id, { approve = false } = {}) {
             const cb = item.querySelector('input[type="checkbox"]');
             if (cb.value === leadSel.value) cb.checked = false;
         });
-        const checkedCount = items.filter((item) => item.querySelector('input[type="checkbox"]').checked).length;
-        const atLimit = checkedCount >= TEAM_MAX_LAWYERS - 1;
         items.forEach((item) => {
             const cb = item.querySelector('input[type="checkbox"]');
             const isLead = cb.value === leadSel.value;
-            cb.disabled = teamModalState.locked || isLead || (atLimit && !cb.checked);
+            cb.disabled = teamModalState.locked || isLead;
             item.classList.toggle('is-disabled', cb.disabled);
         });
     };
@@ -8036,10 +8308,6 @@ function setupTeamModal() {
                     ? 'Choose a lead lawyer first. Co-lawyers cannot be saved without a lead lawyer.'
                     : 'Choose a lead lawyer before saving.'
             );
-            return;
-        }
-        if (co.length + 1 > TEAM_MAX_LAWYERS) {
-            showTeamError('A court hearing allows a maximum of ' + TEAM_MAX_LAWYERS + ' lawyers: 1 lead lawyer and 1 co-lawyer. Please remove the extra lawyers.');
             return;
         }
         hideTeamError();
@@ -8225,8 +8493,6 @@ async function openCaseForm(caseId = null) {
         document.getElementById('cf-type').value = record.case_type || '';
         document.getElementById('cf-party').value = record.party_type || '';
         document.getElementById('cf-court').value = record.court_branch || '';
-        document.getElementById('cf-def-name').value = record.defendant_name || '';
-        document.getElementById('cf-def-counsel').value = record.defendant_counsel || '';
         document.getElementById('cf-stage').value = record.case_stage || 'For Filing';
         document.getElementById('cf-desc').value = record.case_description || '';
         document.getElementById('cf-title').readOnly = true;
@@ -8305,8 +8571,6 @@ function setupCaseForm() {
         const lead = val('cf-lead');
         const partyType = val('cf-party');
         const courtBranch = val('cf-court');
-        const defName = val('cf-def-name');
-        const defCounsel = val('cf-def-counsel');
         const caseStage = val('cf-stage');
         const dateIso = dateVal ? new Date(dateVal + 'T00:00:00').toISOString() : null;
 
@@ -8321,8 +8585,6 @@ function setupCaseForm() {
                     case_type: type || null,
                     party_type: partyType || null,
                     court_branch: courtBranch || null,
-                    defendant_name: defName || null,
-                    defendant_counsel: defCounsel || null,
                     case_stage: caseStage || null,
                     case_description: desc || null
                 };
@@ -8353,19 +8615,6 @@ function setupCaseForm() {
                     partyType: partyType
                 });
                 if (error) throw error;
-                if (data && data.id && (defName || defCounsel)) {
-                    const { error: defError } = await supabaseClient
-                        .from('cases')
-                        .update({
-                            defendant_name: defName || null,
-                            defendant_counsel: defCounsel || null
-                        })
-                        .eq('id', data.id);
-                    if (defError) {
-                        console.error('Error saving defendant details:', defError);
-                        showToast('The case was saved, but the defendant details were not. Please edit the case to add them.', 'error');
-                    }
-                }
                 showToast(
                     'Case saved.' + (data && data.case_number ? `\n\nCase Number: ${data.case_number}` : ''),
                     'success'
@@ -8722,7 +8971,7 @@ window.openCaseReports = async function (caseId, initialTab) {
                         <input type="text" id="cr-f-outcome" class="cr-input" maxlength="300" placeholder="e.g., Reset to next month" value="${escapeHtml(r.outcome || '')}"></label>
                     <div class="cr-row2">
                         <label class="cr-field"><span>Next hearing <em>(optional)</em></span>
-                            <input type="datetime-local" id="cr-f-next" class="cr-input" value="${escapeHtml(crToDateTimeInput(r.next_hearing_date))}"></label>
+                            <input type="datetime-local" id="cr-f-next" class="cr-input" min="${escapeHtml(crToDateTimeInput(new Date()))}" value="${escapeHtml(crToDateTimeInput(r.next_hearing_date))}"></label>
                         <label class="cr-field"><span>Next steps <em>(optional)</em></span>
                             <input type="text" id="cr-f-steps" class="cr-input" maxlength="500" placeholder="e.g., Submit position paper" value="${escapeHtml(r.next_steps || '')}"></label>
                     </div>
@@ -8808,6 +9057,15 @@ window.openCaseReports = async function (caseId, initialTab) {
 
         const nextRaw = val('cr-f-next');
         const nextDate = nextRaw ? new Date(nextRaw) : null;
+        if (nextDate && !isNaN(nextDate) && nextDate.getTime() < Date.now()) {
+            const editingRow = state.editingId ? (state.reports || []).find((x) => x.id === state.editingId) : null;
+            const originalRaw = editingRow ? crToDateTimeInput(editingRow.next_hearing_date) : '';
+            if (nextRaw !== originalRaw) {
+                showToast('The next hearing cannot be set to a past date. Please choose a future date and time.', 'error');
+                overlay.querySelector('#cr-f-next')?.focus();
+                return;
+            }
+        }
         const payload = {
             hearing_type: val('cr-f-type') || null,
             title: title,
@@ -9351,7 +9609,7 @@ window.openCasesDashboard = async function () {
                 if (state.filter === 'active' && isClosed(c)) return false;
                 if (state.filter === 'closed' && !isClosed(c)) return false;
                 if (!term) return true;
-                return [c.title, c.case_number, c.court_case_no, c.court_branch, c.defendant_name, c.defendant_counsel, clientOf(c)].some((v) =>
+                return [c.title, c.case_number, c.court_case_no, c.court_branch, clientOf(c)].some((v) =>
                     String(v || '')
                         .toLowerCase()
                         .includes(term)
