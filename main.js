@@ -1670,8 +1670,6 @@ async function pollNewNotifications() {
 async function initializeApp() {
     if (window.JuriSyncSound) {
         window.JuriSyncSound.bindToggle(document.getElementById('notif-sound-toggle'));
-        const soundTest = document.getElementById('notif-sound-test');
-        if (soundTest) soundTest.addEventListener('click', () => window.JuriSyncSound.play(true));
     }
     setupRealtimeSubscriptions();
     await updateDashboardStats();
@@ -1940,7 +1938,7 @@ async function renderDashboardContent() {
                                     <i class="fa-regular fa-calendar"></i> ${formatDate(d.start_date)} at ${formatEventRange(d.start_date, d.end_date)}
                                 </div>
                             </div>
-                            <button style="padding:10px 18px; border:1px solid #d8d2c4; background:white; border-radius:10px; cursor:pointer; font-weight:600;" onclick="document.querySelector('.nav-links li[data-target=\\'calendar-view\\']').click()">
+                            <button style="padding:10px 18px; border:1px solid #d8d2c4; background:white; border-radius:10px; cursor:pointer; font-weight:600;" onclick="viewEventInCalendar('${d.id}', '${d.start_date}')">
                                 View
                             </button>
                         </div>
@@ -3368,6 +3366,17 @@ window.openEventDetails = async function (eventId) {
         console.error('Error fetching event details:', error);
         listEl.innerHTML = errorStateHtml('Could not load this event.', null);
     }
+};
+
+window.viewEventInCalendar = async function (eventId, startDate) {
+    const eventDate = new Date(startDate);
+    if (!isNaN(eventDate.getTime())) {
+        currentMonth = eventDate.getMonth();
+        currentYear = eventDate.getFullYear();
+    }
+    const calendarNavLink = document.querySelector('.nav-links li[data-target="calendar-view"]');
+    if (calendarNavLink) calendarNavLink.click();
+    await openEventDetails(eventId);
 };
 
 async function renderScheduleSummaryWidget() {
@@ -5532,7 +5541,9 @@ async function renderAdminAttention() {
             const action = btn.getAttribute('data-attn');
             const filterEl = document.getElementById('clients-status-filter');
             if (action === 'clients-pending' || action === 'clients-unassigned') {
-                if (filterEl) filterEl.value = action === 'clients-pending' ? 'pending' : 'approved';
+                if (filterEl) filterEl.value = action === 'clients-pending' ? 'pending' : 'unassigned';
+                const clientSearchEl = document.getElementById('clients-search');
+                if (clientSearchEl) clientSearchEl.value = '';
                 const nav = document.querySelector('.nav-links li[data-target="clients-view"]');
                 if (nav) nav.click();
             } else if (action === 'cases-unassigned') {
@@ -6053,7 +6064,8 @@ async function renderEmailQueueList() {
 window.retryEmail = async function (id) {
     const { error } = await supabaseClient.rpc('retry_email', { p_id: id });
     if (error) {
-        showToast('Could not retry this email: ' + error.message, 'error');
+        console.error('Error retrying email:', error);
+        showToast('We could not resend this email right now. Please try again in a moment. If it keeps happening, contact your administrator.', 'error');
         return;
     }
     await renderEmailQueueList();
@@ -7793,7 +7805,9 @@ function paintClientsDirectory() {
             if (!c.archived_at) return false;
         } else {
             if (c.archived_at) return false;
-            if (statusFilter !== 'all' && c.approval_status !== statusFilter) return false;
+            if (statusFilter === 'unassigned') {
+                if (c.approval_status !== 'approved' || (c.client_lawyers || []).length > 0) return false;
+            } else if (statusFilter !== 'all' && c.approval_status !== statusFilter) return false;
         }
         if (!term) return true;
         const haystack = [

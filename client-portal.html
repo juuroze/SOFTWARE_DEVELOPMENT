@@ -525,7 +525,6 @@
             <span class="p-avatar" id="p-avatar" aria-hidden="true"></span>
             <span class="p-user-name" id="p-username"></span>
             <button class="p-sound" id="portal-sound-toggle" type="button" aria-pressed="false" aria-label="Notification sound" title="Notification sound"><i class="fa-solid fa-volume-high"></i></button>
-            <button class="p-sound" id="portal-sound-test" type="button" title="Play a test sound" aria-label="Play a test sound"><i class="fa-regular fa-bell"></i></button>
             <button class="p-logout" id="portal-logout-btn" type="button"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
         </div>
     </header>
@@ -686,6 +685,16 @@
             }
 
             state.userId = session.user.id;
+
+            try {
+                window.jurisyncTabChannel = new BroadcastChannel('jurisync-client-portal');
+                window.jurisyncTabChannel.onmessage = (ev) => {
+                    if (ev.data === 'ping') {
+                        window.jurisyncTabChannel.postMessage('open');
+                        try { window.focus(); } catch (e) {}
+                    }
+                };
+            } catch (e) {}
 
             setupIdleTimeout();
 
@@ -909,8 +918,7 @@
                 if (evs.some(e => new Date(e.start_date).getTime() > now)) return { key: 'upcoming', label: 'Upcoming' };
                 return { key: 'complete', label: 'Completed' };
             }
-            if (!c.case_stage || c.case_stage === 'For Filing') return { key: 'active', label: 'Active' };
-            return { key: 'ongoing', label: 'Ongoing' };
+            return { key: 'active', label: 'Active' };
         }
 
         function renderCaseList() {
@@ -1107,6 +1115,23 @@
             }));
             items.sort((a, b) => new Date(a.ts) - new Date(b.ts));
 
+            try {
+                const { data: senderRows } = await supabaseClient.rpc('portal_message_senders', { p_case_id: caseId });
+                const senderByKey = {};
+                (senderRows || []).forEach((r) => { senderByKey['e' + r.email_id] = r; });
+                items.forEach((i) => {
+                    const s = senderByKey[i.key];
+                    if (s && i.side === 'lawyer') {
+                        i.senderName = s.full_name;
+                        i.senderAvatar = s.avatar_url;
+                    }
+                });
+            } catch (senderErr) {
+                console.warn('Sender names were not loaded:', senderErr);
+            }
+
+            if (token !== state.loadToken || String(caseId) !== String(state.activeId) || state.tab !== 'messages') return;
+
             const lawyerItems = items.filter(i => i.side === 'lawyer');
             if (lawyerItems.length) {
                 const newestTs = lawyerItems[lawyerItems.length - 1].ts;
@@ -1116,7 +1141,7 @@
             state.unread[String(caseId)] = 0;
             paintUnread();
 
-            const signature = items.map(i => i.key).join('|');
+            const signature = items.map(i => i.key + (i.senderName || '')).join('|');
             const firstPaint = !document.getElementById('c-form') && !document.getElementById('c-footer').children.length;
 
             if (signature !== state.signature || firstPaint) {
@@ -1176,12 +1201,15 @@
                     : '';
                 const subject = item.subject && item.subject.trim() && item.subject.trim() !== item.body.trim()
                     ? `<span class="c-subject">${escapeHtml(item.subject)}</span>` : '';
-                const avatar = mine ? '' : `<span class="p-avatar sm soft" aria-hidden="true">${avatarInner(c && c.lead_lawyer ? c.lead_lawyer : '', c ? c.lead_lawyer_avatar : null)}</span>`;
+                const senderName = item.senderName || (c && c.lead_lawyer ? c.lead_lawyer : '');
+                const senderAvatar = item.senderName ? (item.senderAvatar || null) : (c ? c.lead_lawyer_avatar : null);
+                const senderLabel = senderName ? `Atty. ${senderName}` : lawyerLabel;
+                const avatar = mine ? '' : `<span class="p-avatar sm soft" aria-hidden="true">${avatarInner(senderName, senderAvatar)}</span>`;
                 html += `
                     <div class="c-row ${mine ? 'mine' : 'theirs'}">
                         ${avatar}
                         <div class="c-bubble-wrap">
-                            ${mine ? '' : `<span class="c-who">${escapeHtml(lawyerLabel)}</span>`}
+                            ${mine ? '' : `<span class="c-who">${escapeHtml(senderLabel)}</span>`}
                             <div class="c-bubble">${subject}${escapeHtml(item.body)}${attachment}</div>
                             <span class="c-time">${escapeHtml(formatTime(item.ts))}</span>
                         </div>
@@ -2085,7 +2113,6 @@
 
         if (window.JuriSyncSound) {
             window.JuriSyncSound.bindToggle(document.getElementById('portal-sound-toggle'));
-            document.getElementById('portal-sound-test').addEventListener('click', () => window.JuriSyncSound.play(true));
         }
 
         document.getElementById('portal-logout-btn').addEventListener('click', async () => {

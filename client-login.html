@@ -58,6 +58,8 @@
             text-align: center;
             user-select: all;
         }
+        .cl-subtitle { font-size: 14px; color: #64748b; text-align: center; margin: 0 0 18px 0; }
+        .cl-center { text-align: center; }
         .cl-help { font-size: 13px; color: #475569; line-height: 1.6; margin: 0 0 12px 0; }
         .cl-pw-wrap { position: relative; }
         .cl-pw-wrap input { width: 100%; padding-right: 42px; box-sizing: border-box; }
@@ -91,6 +93,7 @@
         </div>
         <span class="login-eyebrow">Client access</span>
         <h2>JuriSync Client Portal</h2>
+        <p class="cl-subtitle" id="client-login-subtitle"></p>
 
         <form id="step-signin" autocomplete="on">
             <div id="lock-alert" class="lock-alert" role="alert" aria-live="assertive">
@@ -202,6 +205,9 @@
                 <button type="button" class="cl-link-btn" id="mfa-cancel-btn">Cancel and sign out</button>
             </div>
         </form>
+        <div id="open-elsewhere" class="cl-hidden">
+            <p class="cl-help cl-center">You are already signed in, and your client portal is open in another tab. Please switch to that tab and close this one.</p>
+        </div>
         <div class="login-secure"><i class="fa-solid fa-lock"></i> Secure sign-in</div>
     </div>
 
@@ -317,7 +323,8 @@
 
         function showStep(name) {
             Object.keys(steps).forEach((key) => steps[key].classList.toggle('cl-hidden', key !== name));
-            $('client-login-subtitle').textContent = subtitles[name];
+            const subtitleEl = $('client-login-subtitle');
+            if (subtitleEl) subtitleEl.textContent = subtitles[name];
             if (name === 'mfa') armMfaIdle();
             else clearMfaIdle();
         }
@@ -473,6 +480,30 @@
             goPortal();
         }
 
+        function portalOpenInAnotherTab() {
+            return new Promise((resolve) => {
+                if (typeof BroadcastChannel === 'undefined') { resolve(false); return; }
+                let channel;
+                try { channel = new BroadcastChannel('jurisync-client-portal'); } catch (e) { resolve(false); return; }
+                const finish = (found) => {
+                    clearTimeout(timer);
+                    channel.close();
+                    resolve(found);
+                };
+                const timer = setTimeout(() => finish(false), 600);
+                channel.onmessage = (ev) => { if (ev.data === 'open') finish(true); };
+                channel.postMessage('ping');
+            });
+        }
+
+        function showAlreadyOpen() {
+            try { window.close(); } catch (e) {}
+            Object.keys(steps).forEach((key) => steps[key].classList.add('cl-hidden'));
+            const subtitleEl = $('client-login-subtitle');
+            if (subtitleEl) subtitleEl.textContent = 'You are already signed in';
+            $('open-elsewhere').classList.remove('cl-hidden');
+        }
+
         async function startMfa() {
             setMsg('mfa-msg', '', 'info');
             $('mfa-code').value = '';
@@ -485,6 +516,10 @@
 
             const { data: aal } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
             if (aal && aal.currentLevel === 'aal2') {
+                if (flow === 'signin' && await portalOpenInAnotherTab()) {
+                    showAlreadyOpen();
+                    return;
+                }
                 afterMfaSuccess();
                 return;
             }
