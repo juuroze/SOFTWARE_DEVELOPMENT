@@ -1186,16 +1186,20 @@
                     <input type="hidden" id="team-approve">
 
                     <div class="mc-field">
-                        <label for="team-lead">Lead lawyer</label>
-                        <div class="mc-select-wrap">
-                            <select id="team-lead"></select>
+                        <label for="team-picker-toggle">Lawyers</label>
+                        <div class="mc-select-wrap team-picker" id="team-picker">
+                            <button type="button" id="team-picker-toggle" class="team-picker-toggle" aria-haspopup="true" aria-expanded="false">
+                                <span id="team-picker-summary">Select lawyers</span>
+                            </button>
                             <i class="fa-solid fa-chevron-down"></i>
+                            <div class="team-picker-panel">
+                                <p class="team-picker-heading">Lead lawyer</p>
+                                <div id="team-lead-list" class="team-co-list"></div>
+                                <p class="team-picker-heading">Co-lawyers <span class="mc-optional">(optional)</span></p>
+                                <div id="team-co-list" class="team-co-list"></div>
+                            </div>
                         </div>
-                    </div>
-
-                    <div class="mc-field">
-                        <label>Co-lawyers <span class="mc-optional">(optional)</span></label>
-                        <div id="team-co-list" class="team-co-list"></div>
+                        <select id="team-lead" class="team-lead-hidden" tabindex="-1" aria-hidden="true"></select>
                     </div>
 
                     <p id="team-error" class="team-inline-error hidden" role="alert"></p>

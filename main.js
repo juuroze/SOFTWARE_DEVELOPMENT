@@ -8170,6 +8170,32 @@ function openEditClientModal(client) {
     modal.classList.remove('hidden');
 }
 
+function plainErrorReason(err) {
+    const raw = String((err && err.message) || err || '').toLowerCase();
+    if (
+        raw.includes('row-level security') ||
+        raw.includes('row level security') ||
+        raw.includes('permission denied') ||
+        raw.includes('not authorized') ||
+        raw.includes('violates')
+    ) {
+        return "your account doesn't have permission to do this";
+    }
+    if (raw.includes('jwt') || raw.includes('session') || raw.includes('not authenticated')) {
+        return 'your session has expired. Please log in again';
+    }
+    if (raw.includes('failed to fetch') || raw.includes('networkerror') || raw.includes('network request failed')) {
+        return 'of a connection problem. Please check your internet and try again';
+    }
+    if (raw.includes('timeout') || raw.includes('timed out')) {
+        return 'the request took too long. Please try again';
+    }
+    if (raw.includes('duplicate key') || raw.includes('already exists')) {
+        return 'it already exists';
+    }
+    return null;
+}
+
 const teamModalState = { locked: false, syncCo: null };
 
 function hideTeamError() {
@@ -8188,7 +8214,9 @@ function setTeamModalLocked(locked) {
     teamModalState.locked = !!locked;
     const leadSel = document.getElementById('team-lead');
     const submitBtn = document.getElementById('team-submit-btn');
+    const pickerToggle = document.getElementById('team-picker-toggle');
     if (leadSel) leadSel.disabled = teamModalState.locked;
+    if (pickerToggle) pickerToggle.disabled = teamModalState.locked;
     if (submitBtn) submitBtn.disabled = teamModalState.locked;
     if (typeof teamModalState.syncCo === 'function') teamModalState.syncCo();
 }
@@ -8246,7 +8274,59 @@ async function openTeamModal(kind, id, { approve = false } = {}) {
                   .join('')
             : '<p class="team-co-empty">No active lawyers. Add one in Manage Lawyers first.</p>';
 
+    const leadList = document.getElementById('team-lead-list');
+    const picker = document.getElementById('team-picker');
+    const pickerToggle = document.getElementById('team-picker-toggle');
+    const pickerSummary = document.getElementById('team-picker-summary');
+
+    leadList.innerHTML =
+        lawyers.length > 0
+            ? lawyers
+                  .map(
+                      (l) => `
+                <label class="team-co-item">
+                    <input type="radio" name="team-lead-radio" value="${l.id}" ${currentLead === l.id ? 'checked' : ''}>
+                    <span class="team-co-text">
+                        <span class="team-co-name">Atty. ${escapeHtml(l.full_name || 'Unnamed')}</span>
+                        ${l.specialization ? `<span class="team-co-spec">${escapeHtml(l.specialization)}</span>` : ''}
+                    </span>
+                </label>`
+                  )
+                  .join('')
+            : '<p class="team-co-empty">No active lawyers. Add one in Manage Lawyers first.</p>';
+
+    leadList.onchange = (e) => {
+        if (e.target && e.target.type === 'radio') {
+            leadSel.value = e.target.value;
+            leadSel.dispatchEvent(new Event('change'));
+        }
+    };
+
+    const updatePickerSummary = () => {
+        const leadRadio = leadList.querySelector('input[type="radio"]:checked');
+        const coCount = coList.querySelectorAll('input[type="checkbox"]:checked').length;
+        if (!leadRadio) {
+            pickerSummary.textContent = coCount > 0 ? `${coCount} co-lawyer${coCount > 1 ? 's' : ''} selected` : 'Select lawyers';
+            pickerSummary.classList.toggle('is-placeholder', coCount === 0);
+            return;
+        }
+        const leadName = leadRadio.closest('.team-co-item').querySelector('.team-co-name').textContent;
+        pickerSummary.textContent = leadName + ' (Lead)' + (coCount > 0 ? ` + ${coCount} co-lawyer${coCount > 1 ? 's' : ''}` : '');
+        pickerSummary.classList.remove('is-placeholder');
+    };
+
+    picker.classList.remove('is-open');
+    pickerToggle.setAttribute('aria-expanded', 'false');
+    pickerToggle.onclick = () => {
+        const open = picker.classList.toggle('is-open');
+        pickerToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+
     teamModalState.syncCo = () => {
+        leadList.querySelectorAll('input[type="radio"]').forEach((rb) => {
+            rb.checked = rb.value === leadSel.value;
+            rb.disabled = teamModalState.locked;
+        });
         const items = Array.from(coList.querySelectorAll('.team-co-item'));
         items.forEach((item) => {
             const cb = item.querySelector('input[type="checkbox"]');
@@ -8258,6 +8338,7 @@ async function openTeamModal(kind, id, { approve = false } = {}) {
             cb.disabled = teamModalState.locked || isLead;
             item.classList.toggle('is-disabled', cb.disabled);
         });
+        updatePickerSummary();
     };
     leadSel.onchange = () => {
         hideTeamError();
@@ -8291,6 +8372,15 @@ function setupTeamModal() {
     if (!modal || !form) return;
 
     if (closeBtn) closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
+
+    document.addEventListener('click', (e) => {
+        const dd = document.getElementById('team-picker');
+        if (dd && dd.classList.contains('is-open') && !dd.contains(e.target)) {
+            dd.classList.remove('is-open');
+            const t = document.getElementById('team-picker-toggle');
+            if (t) t.setAttribute('aria-expanded', 'false');
+        }
+    });
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -9117,7 +9207,10 @@ window.openCaseReports = async function (caseId, initialTab) {
                 crRefreshCalendar();
             } catch (syncErr) {
                 console.error('Error adding the hearing to the calendar:', syncErr);
-                note = ' The hearing could not be added to the calendar: ' + syncErr.message;
+                note =
+                    ' The hearing could not be added to the calendar because ' +
+                    (plainErrorReason(syncErr) || 'of an unexpected problem. Please try again') +
+                    '.';
                 syncFailed = true;
             }
             showToast(
@@ -9132,7 +9225,11 @@ window.openCaseReports = async function (caseId, initialTab) {
             renderList();
         } catch (err) {
             console.error('Error saving report:', err);
-            showToast('Could not save the report: ' + err.message, 'error');
+            const reportReason = plainErrorReason(err);
+            showToast(
+                reportReason ? 'Could not save the report because ' + reportReason + '.' : 'Could not save the report: ' + err.message,
+                'error'
+            );
             if (saveBtn) {
                 saveBtn.disabled = false;
                 saveBtn.textContent = idle;
