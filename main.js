@@ -8538,6 +8538,8 @@ async function openCaseForm(caseId = null) {
     const record = isEdit ? (window.__casesRegistry || {})[caseId] : null;
 
     form.reset();
+    const staleClientNote = document.getElementById('cf-client-cases-note');
+    if (staleClientNote) staleClientNote.remove();
     clearCaseFormErrors();
     fillSelect(document.getElementById('cf-type'), CASE_TYPES, 'Select case type');
     fillSelect(document.getElementById('cf-party'), PARTY_TYPES, 'Select party type');
@@ -8648,6 +8650,46 @@ function setupCaseForm() {
                 }
             } catch (err) {
                 console.error('Error loading client lead lawyer:', err);
+            }
+        });
+
+    if (clientPick)
+        clientPick.addEventListener('change', async () => {
+            const field = clientPick.closest('.mc-field') || clientPick.parentElement;
+            let note = document.getElementById('cf-client-cases-note');
+            if (!note) {
+                note = document.createElement('div');
+                note.id = 'cf-client-cases-note';
+                note.className = 'cf-client-note';
+                field.appendChild(note);
+            }
+            note.textContent = '';
+            note.classList.remove('show');
+            const clientId = clientPick.value;
+            if (!clientId || document.getElementById('cf-id').value) return;
+            try {
+                const { data, error } = await supabaseClient
+                    .from('cases')
+                    .select('id, title, case_number, status')
+                    .eq('client_id', Number(clientId))
+                    .order('created_at', { ascending: false });
+                if (error) throw error;
+                if (clientPick.value !== clientId) return;
+                const list = data || [];
+                if (list.length === 0) {
+                    note.textContent = 'This will be the first case for this client.';
+                } else {
+                    const active = list.filter((c) => c.status !== 'closed').length;
+                    const names = list
+                        .slice(0, 3)
+                        .map((c) => c.title)
+                        .join(', ');
+                    note.textContent =
+                        `This client already has ${list.length} ${list.length === 1 ? 'case' : 'cases'} (${active} active): ${names}${list.length > 3 ? ', and more' : ''}. You can add another case for the same client.`;
+                }
+                note.classList.add('show');
+            } catch (err) {
+                console.error('Error loading client cases:', err);
             }
         });
 
@@ -10091,6 +10133,37 @@ function setupManageClients() {
                     client_phone: editPhone.clean,
                     full_address: val('ec-address') || null
                 };
+
+                const editDupSelect = 'id, client_name, client_email';
+                const [editByEmail, editByPhone, editByName] = await Promise.all([
+                    supabaseClient
+                        .from('clients')
+                        .select(editDupSelect)
+                        .neq('id', clientId)
+                        .ilike('client_email', escapeLikePattern(patch.client_email)),
+                    supabaseClient
+                        .from('clients')
+                        .select(editDupSelect)
+                        .neq('id', clientId)
+                        .eq('client_phone', patch.client_phone),
+                    supabaseClient
+                        .from('clients')
+                        .select(editDupSelect)
+                        .neq('id', clientId)
+                        .ilike('client_name', escapeLikePattern(patch.client_name))
+                ]);
+                [editByEmail, editByPhone, editByName].forEach((r) => {
+                    if (r.error) throw r.error;
+                });
+                const editDup = editByEmail.data?.[0] || editByPhone.data?.[0] || editByName.data?.[0];
+                if (editDup) {
+                    const clashWith = editByEmail.data?.[0] ? 'email' : editByPhone.data?.[0] ? 'phone number' : 'name';
+                    showToast(
+                        `Another client already uses this ${clashWith}: "${editDup.client_name}" (${editDup.client_email || 'no email'}). Each client must have a unique name, email and phone number.`,
+                        'warning'
+                    );
+                    return;
+                }
 
                 const { data: updated, error } = await supabaseClient
                     .from('clients')

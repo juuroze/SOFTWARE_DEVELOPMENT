@@ -13540,3 +13540,5 @@ tr.nt-glow > td {
     border-color: rgba(214, 69, 69, 0.45);
     border-left-color: #d64545;
 }
+.cf-client-note { display: none; margin-top: 6px; font-size: 12px; line-height: 1.5; color: #64748b; }
+.cf-client-note.show { display: block; }
