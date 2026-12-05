@@ -3767,45 +3767,6 @@ window.indexExistingDocument = async function (docId, quiet) {
     }
 };
 
-window.indexAllPendingDocuments = async function () {
-    if (!isStaffUser()) return;
-    const { data, error } = await supabaseClient
-        .from('documents')
-        .select('id, title, file_path, version_no, ocr_status')
-        .not('file_path', 'is', null)
-        .or('ocr_status.is.null,ocr_status.eq.failed,ocr_status.eq.processing');
-    if (error) {
-        showToast('Could not check documents: ' + error.message, 'error');
-        return;
-    }
-
-    const pending = (data || []).filter((d) => fileKind(d.title));
-    if (pending.length === 0) {
-        showToast('Every document that can be indexed is already searchable.', 'info');
-        return;
-    }
-    if (
-        !(await confirmDialog({
-            title: 'Make documents searchable',
-            confirmLabel: 'Start indexing',
-            message: `Index ${pending.length} document${pending.length === 1 ? '' : 's'}? Each file is read in your browser, which can take several minutes. Keep this tab open.`
-        }))
-    )
-        return;
-
-    window.__docsRegistry = window.__docsRegistry || {};
-    let done = 0;
-    for (let i = 0; i < pending.length; i++) {
-        const d = pending[i];
-        window.__docsRegistry[d.id] = d;
-        showIndexProgress(`Document ${i + 1} of ${pending.length}: ${d.title}`);
-        if (await window.indexExistingDocument(d.id, true)) done++;
-    }
-    hideIndexProgress();
-    showToast(`Finished. ${done} of ${pending.length} documents are now searchable.`, 'success');
-    refreshDocumentList();
-};
-
 async function loadCaseOptions() {
     if (isStaffUser()) {
         const { data, error } = await supabaseClient
@@ -4127,22 +4088,6 @@ function setupDocumentFilters() {
         filterSelect.addEventListener('change', (e) => {
             renderDocumentList(searchInput.value, e.target.value);
         });
-    }
-
-    const meta = document.querySelector('.results-metadata');
-    if (meta && isStaffUser() && !document.getElementById('btn-index-all')) {
-        meta.style.display = 'flex';
-        meta.style.alignItems = 'center';
-        meta.style.justifyContent = 'space-between';
-        meta.style.gap = '12px';
-        const btn = document.createElement('button');
-        btn.id = 'btn-index-all';
-        btn.type = 'button';
-        btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> Make older documents searchable';
-        btn.style.cssText =
-            'padding:8px 14px; border:1px solid var(--border-soft); background:var(--surface); border-radius:8px; cursor:pointer; font-size:12px; font-weight:600; color:var(--text-main);';
-        btn.addEventListener('click', () => window.indexAllPendingDocuments());
-        meta.appendChild(btn);
     }
 }
 
